@@ -282,6 +282,8 @@ enum EntryIcon: Hashable, Sendable {
 struct SymbolTint: Hashable, Sendable {
     let key: String; let color: NSColor
     static let calendarRed = SymbolTint(key: "webCalendar", color: .systemRed)
+    static let translateBlue = SymbolTint(key: "translate", color: .systemBlue)
+    static let bigBangPurple = SymbolTint(key: "bigBang", color: .systemPurple)
 }
 
 struct AppEntry: Sendable {

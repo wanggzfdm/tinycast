@@ -905,6 +905,10 @@ installed copy, so quit any installed copy first and run one at a time.
   with the gap, hides other apps and parks their extra windows; quitting, `kill -9` then relaunching, and
   turning Window Management off each bring every window back.
   Repeat on two displays and with Reduce Motion on
+- Rooms by shortcut: entering one shows the room HUD (never with the preview); Switch to Previous
+  Room toggles between the last two, including two presses during the first transition. With a
+  different room previewed, the shortcut fades that preview and shows the destination HUD. Tidy
+  Current Room puts moved windows back
 
 ### Deeplinks
 

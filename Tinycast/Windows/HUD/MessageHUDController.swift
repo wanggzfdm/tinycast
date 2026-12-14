@@ -9,15 +9,13 @@ final class MessageHUDController {
     private let speech: SpeechSpeaker
 
     init(
-        settings: AppSettings, phonetics: PhoneticsStore, speech: SpeechSpeaker
+        settings: AppSettings, phonetics: PhoneticsStore, speech: SpeechSpeaker,
+        presenter: HUDPresenter
     ) {
         self.settings = settings
         self.phonetics = phonetics
         self.speech = speech
-        presenter = HUDPresenter(
-            anchor: .edgeInset(Theme.Size.hudEdgeOffset),
-            dwell: Theme.Duration.messageHUD,
-            screen: { settings.openOnCursorScreen ? .underCursor : .primary })
+        self.presenter = presenter
     }
 
     func show(message: String, tone: DialogTone = .success) {

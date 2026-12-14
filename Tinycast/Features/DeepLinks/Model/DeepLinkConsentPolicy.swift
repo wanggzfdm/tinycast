@@ -47,7 +47,8 @@ enum DeepLinkConsentPolicy {
         case .fixGrammar, .rewrite, .translate, .bigBang, .summarize, .pasteSequentially, .openCamera,
             .joinNextMeeting, .copyMeetingLink, .openInCalendar, .captureWindowLayout, .openInBrowser,
             .runShellCommand, .openInTerminal, .revealInFinder, .openInVisualStudioCode,
-            .webCalendar, .createFile, .createFolder, .quit, .createReminder:
+            .webCalendar, .createFile, .createFolder, .createReminder,
+            .switchToPreviousRoom, .tidyCurrentRoom, .quit:
             true
         case .quickAI, .aiChat, .calculatorHistory, .clipboardHistory, .searchEmoji, .searchFiles,
             .searchMenuItems, .switchWindows, .switchWindowsBackwards, .createCustomCommand,
