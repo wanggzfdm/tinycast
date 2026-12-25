@@ -80,7 +80,7 @@ final class PaletteWindowController: NSObject, NSWindowDelegate {
             // Re-resolve the anchor now, then hold it so resizes never move the window.
             anchor = nil
             // Size and place before ordering front, so a compact summon never flashes.
-            positionPanel(panel, collapsed: core.paletteCoordinator.paletteIsCollapsed)
+            positionPanel(panel, presentation: core.paletteCoordinator.palettePresentation, animated: false)
             // Flush first-mount layout off-screen, so the safe-area settle isn't visible.
             panel.contentView?.layoutSubtreeIfNeeded()
             core.inputSourceSwitcher.beginSession(
@@ -90,8 +90,24 @@ final class PaletteWindowController: NSObject, NSWindowDelegate {
             core.palette.noteVisible(true)
             core.clipboardStore.setTextSearchActive(true)
             // Non-activating, so summoning never raises our own aux windows behind it.
+            let shouldFadeIn = Motion.isEnabled && !panel.isVisible
+            if shouldFadeIn {
+                panel.animationBehavior = .none
+                panel.alphaValue = 0
+            } else {
+                panel.alphaValue = 1
+            }
             panel.makeKeyAndOrderFront(nil)
             panel.orderFrontRegardless()
+            if shouldFadeIn {
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = Motion.duration(0.14)
+                    context.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1)
+                    panel.animator().alphaValue = 1
+                } completionHandler: { [weak panel] in
+                    MainActor.assumeIsolated { panel?.invalidateShadow() }
+                }
+            }
             // A never-activated login item can drop the first key request, so re-assert.
             DispatchQueue.main.async { [weak panel] in
                 guard let panel, panel.isVisible, !panel.isKeyWindow else { return }
@@ -103,7 +119,9 @@ final class PaletteWindowController: NSObject, NSWindowDelegate {
     /// Re-apply the panel's frame for the current mode, after a push that changed its size needs.
     func reposition() {
         guard let panel else { return }
-        positionPanel(panel, collapsed: core.paletteCoordinator.paletteIsCollapsed)
+        positionPanel(
+            panel, presentation: core.paletteCoordinator.palettePresentation,
+            animated: panel.isVisible && Motion.isEnabled)
     }
 
     // Isolated so teardown may touch the main-actor monitor; the block is already weak.
@@ -157,6 +175,7 @@ final class PaletteWindowController: NSObject, NSWindowDelegate {
     func hide(restoreFocus: Bool) {
         NotesPanel.refusesInheritedKey = previousOwnWindow?.isVisible != true
         panel?.orderOut(nil)
+        panel?.alphaValue = 1
         NotesPanel.refusesInheritedKey = false
         commandEscapeTap.disable()
         core.inputSourceSwitcher.endSession()
@@ -393,6 +412,10 @@ final class PaletteWindowController: NSObject, NSWindowDelegate {
             {
                 return false
             }
+            if core.palette.mode == .launcher, core.palette.pastedText != nil {
+                core.palette.pastedText = nil
+                return true
+            }
             if core.palette.mode == .extensionCommand {
                 core.extensionCoordinator.exitExtensionScreen()
                 return true
@@ -478,32 +501,52 @@ final class PaletteWindowController: NSObject, NSWindowDelegate {
         return panel
     }
 
-    /// Resize to the given state, top edge anchored; applied even while hidden.
-    func applyCollapsed(_ collapsed: Bool) {
+    /// Resize to the given presentation, top edge anchored; applied even while hidden.
+    func applyPresentation(_ presentation: PalettePresentation) {
         guard let panel else { return }
-        positionPanel(panel, collapsed: collapsed)
+        positionPanel(
+            panel, presentation: presentation, animated: panel.isVisible && Motion.isEnabled)
     }
 
     /// A new width invalidates the placement the cached anchor encoded, so re-resolve it.
     func applyInterfaceSize() {
         guard let panel else { return }
         anchor = nil
-        positionPanel(panel, collapsed: core.paletteCoordinator.paletteIsCollapsed)
+        positionPanel(panel, presentation: core.paletteCoordinator.palettePresentation)
     }
 
     /// Size to height and place against the session anchor, so the list grows downward.
-    private func positionPanel(_ panel: NSPanel, collapsed: Bool) {
+    private func positionPanel(
+        _ panel: NSPanel, presentation: PalettePresentation, animated: Bool = false
+    ) {
         guard let anchor = resolveAnchor() else { return }
         let size = metrics.size
         // The JSON tool's editor and the web tool's page need the wide plane a compact
         // search panel cannot give them.
         let isWideTool = core.palette.mode == .jsonTool || core.palette.mode == .webTool
         let width = isWideTool ? 900 : size.panelWidth
-        let height = collapsed ? size.compactHeight : (isWideTool ? 680 : size.panelHeight)
-        renderingOutset = collapsed ? Theme.Size.paletteGlassOutset : 0
+        let height: CGFloat =
+            switch presentation {
+            case .collapsed:
+                size.compactHeight
+            case .idle:
+                size.headerHeight + size.headerPadding + metrics.spacing.sm
+                    + metrics.scaled(126) + size.bottomBarHeight
+            case .expanded:
+                isWideTool ? 680 : size.panelHeight
+            }
+        renderingOutset = presentation == .collapsed ? Theme.Size.paletteGlassOutset : 0
         let frame = PalettePlacement.frame(
             at: anchor, size: CGSize(width: width, height: height), outset: renderingOutset)
-        panel.setFrame(frame, display: true)
+        if animated, panel.frame != frame {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = Motion.duration(0.18)
+                context.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1)
+                panel.animator().setFrame(frame, display: true)
+            }
+        } else {
+            panel.setFrame(frame, display: true)
+        }
     }
 
     /// The display to anchor to; never `NSScreen.main`, which follows the focused window.

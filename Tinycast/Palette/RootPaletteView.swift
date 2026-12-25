@@ -43,9 +43,11 @@ struct RootPaletteView: View {
     /// The pending scroll request; modes are exclusive, so one piece of state serves all.
     @State private var scroll = ScrollIntent(kind: .top)
     @State private var compactSelection = CompactBarSelection()
+    @State private var contentSettled = true
 
     /// Compact vs. full; the source of truth is on `AppCore`, so the two can't disagree.
     private var isCollapsed: Bool { core.paletteCoordinator.paletteIsCollapsed }
+    private var isIdleLauncher: Bool { core.paletteCoordinator.paletteIsIdle }
 
     private var renderingOutset: CGFloat { isCollapsed ? Theme.Size.paletteGlassOutset : 0 }
 
@@ -56,8 +58,10 @@ struct RootPaletteView: View {
                 appIndex: appIndex, favorites: favorites, visibility: visibility,
                 currencyRates: currencyRates, core: core, vm: vm, running: selectionIsRunning,
                 meeting: core.calendarCoordinator.cardedMeeting, now: meetingClock.now,
+                isIdleSingleRow: isIdleLauncher,
                 openActions: openActions, openArgumentOptions: openArgumentOptions,
-                scrollToFollow: { scroll = ScrollIntent(kind: .follow) })
+                scrollToFollow: { scroll = ScrollIntent(kind: .follow) },
+                onExpandAll: { core.paletteCoordinator.expandFromIdle() })
         case .uninstall:
             return UninstallScreen(
                 session: uninstall, core: core, vm: vm, openActions: openActions)
@@ -323,6 +327,8 @@ struct RootPaletteView: View {
         let screen = screen
         let count = screen.rows.count
         let sel = selection(count: count)
+        let summary = screen.footerSummary(at: sel)
+        let settleActive = !isCollapsed && Motion.isEnabled && !contentSettled
         // An extension's Form has no rows to count, but ↵ still acts.
         let showActionGroup =
             (count > 0 || screen.actsWithoutRows)
@@ -336,6 +342,8 @@ struct RootPaletteView: View {
                         Color.clear
                     } else {
                         screen.body(selection: sel, scroll: scroll)
+                            .scaleEffect(settleActive ? 0.985 : 1, anchor: .top)
+                            .offset(y: settleActive ? -4 : 0)
                     }
                 }
                 .safeAreaInset(edge: .top, spacing: 0) { header }
@@ -345,7 +353,8 @@ struct RootPaletteView: View {
                             pillLabel: screen.primaryActionTitle, showActionGroup: showActionGroup,
                             formPrimaryShortcut: screen.hidesSearchField && screen.actsWithoutRows,
                             primaryActionEnabled: screen.isPrimaryActionEnabled(at: sel),
-                            showActions: screen.hasActions(at: sel))
+                            showActions: screen.hasActions(at: sel),
+                            summary: summary)
                     }
                 }
                 // No title bar, so this thin top margin is the only place left to grab the panel.
@@ -376,7 +385,14 @@ struct RootPaletteView: View {
                     RoundedRectangle(
                         cornerRadius: isCollapsed ? 0 : metrics.radius.panel, style: .continuous
                     )
-                    .inset(by: -renderingOutset))),
+                    .inset(by: -renderingOutset))
+                .overlay {
+                    if !isCollapsed {
+                        RoundedRectangle(cornerRadius: metrics.radius.panel, style: .continuous)
+                            .strokeBorder(Theme.Colors.border, lineWidth: 1)
+                            .allowsHitTesting(false)
+                    }
+                }),
             selection: sel
         )
         .padding(renderingOutset)
@@ -418,7 +434,14 @@ struct RootPaletteView: View {
                 resetCompactSelection()
                 searchFocused = !screen.hidesSearchField
             }
-            .onChange(of: vm.isVisible) { resetCompactSelection() }
+            .onChange(of: vm.isVisible) { _, visible in
+                resetCompactSelection()
+                if visible {
+                    triggerContentSettle()
+                } else {
+                    contentSettled = !Motion.isEnabled
+                }
+            }
             .onChange(of: vm.isComposing) {
                 if vm.isComposing { resetCompactSelection() }
             }
@@ -524,10 +547,11 @@ struct RootPaletteView: View {
                 searchFocused = !screen.hidesSearchField
                 land()
                 focusPendingArgument()
+                triggerContentSettle()
             }
             .modifier(SearchFieldHiding(hidden: hidesSearchField, apply: applySearchFieldHiding))
-            // Several paths flip `paletteIsCollapsed`, so resize the window to match.
-            .onChange(of: core.paletteCoordinator.paletteIsCollapsed) {
+            // Several paths change presentation, so resize the window to match.
+            .onChange(of: core.paletteCoordinator.palettePresentation) {
                 resetCompactSelection()
                 core.paletteCoordinator.syncPaletteSize()
             }
@@ -555,6 +579,18 @@ struct RootPaletteView: View {
                     // The compact bar shows no selection, so Down reveals the list's first row.
                     vm.selection = 0
                     core.paletteCoordinator.expandFromCompact()
+                    return .handled
+                }
+                if isIdleLauncher {
+                    let current = selection(in: screen)
+                    core.paletteCoordinator.expandFromIdle()
+                    let expanded = screen
+                    if let next = expanded.move(
+                        1, axis: .vertical, from: min(current, max(expanded.rows.count - 1, 0)))
+                    {
+                        vm.selection = next
+                    }
+                    scroll = ScrollIntent(kind: .follow)
                     return .handled
                 }
                 return moveVertically(1)
@@ -629,7 +665,9 @@ struct RootPaletteView: View {
                     argumentFocused: argumentFocused != nil, query: vm.query, mode: vm.mode,
                     canGoBack: vm.canGoBack,
                     behavior: settings.escapeKeyBehavior,
-                    compactRootExpanded: settings.compactMode && vm.mode == .launcher && !isCollapsed)
+                    compactRootExpanded:
+                        vm.mode == .launcher && !isCollapsed
+                        && (settings.compactMode || vm.forceExpanded))
                 {
                 case .clearMenuQuery, .closeMenu:
                     escapeMenu()
@@ -824,6 +862,13 @@ struct RootPaletteView: View {
             // One structural position: a field inside a branch loses first responder when it flips.
             headerField
                 .simultaneousGesture(TapGesture().onEnded { resetCompactSelection() })
+            if !isCollapsed, !hidesSearchField, !vm.query.isEmpty {
+                headerGutter(width: metrics.spacing.sm)
+                ClearSearchButton {
+                    vm.query = ""
+                    searchFocused = true
+                }
+            }
             if let accessory = headerAccessory {
                 accessory.view
                 // Given room last: at the default priority it would split it with the field.
@@ -890,8 +935,16 @@ struct RootPaletteView: View {
         // Identical metrics in both states, so typing can't move the search bar.
         .frame(height: metrics.size.headerHeight)
         .padding(.top, metrics.size.headerPadding)
-        .padding(.bottom, isCollapsed || showsToolChrome ? metrics.size.headerPadding : 0)
+        .padding(.bottom, isCollapsed || showsToolChrome ? metrics.size.headerPadding : metrics.spacing.sm)
         .frame(maxWidth: .infinity)
+        .overlay(alignment: .bottom) {
+            if !isCollapsed {
+                Rectangle()
+                    .fill(Theme.Colors.separator)
+                    .frame(height: 1)
+                    .allowsHitTesting(false)
+            }
+        }
     }
 
     /// Mode-gated ahead of the cast, which would otherwise cost every other mode a list build.
@@ -947,7 +1000,10 @@ struct RootPaletteView: View {
             // Attached after the hiding wrappers, so the bar stays visible, hittable and read.
             .overlay {
                 if hidesSearchField, let title = screen.toolTitle {
-                    ToolTitleBar(title: title, onClose: goBack)
+                    ToolTitleBar(
+                        title: title,
+                        icon: screen.toolIcon ?? "wrench.and.screwdriver",
+                        onClose: goBack)
                 }
             }
             // The frame it publishes is where the panel puts an I-beam; hidden, it owns nowhere.
@@ -1057,12 +1113,23 @@ struct RootPaletteView: View {
 
     private func bottomBar(
         pillLabel: String, showActionGroup: Bool, formPrimaryShortcut: Bool,
-        primaryActionEnabled: Bool, showActions: Bool
+        primaryActionEnabled: Bool, showActions: Bool,
+        summary: PaletteSelectionSummary?
     ) -> some View {
         // Floating controls, no bar; the edge dissolve ghosts the rows passing beneath.
         HStack(spacing: 0) {
-            appMenuButton
-                .modifier(ExtensionToastSlot(extensions: extensions, showing: vm.mode == .extensionCommand))
+            if vm.mode == .extensionCommand {
+                appMenuButton
+                    .modifier(ExtensionToastSlot(extensions: extensions, showing: true))
+            } else {
+                appMenuButton
+                if let summary {
+                    selectionSummaryView(summary)
+                        .padding(.leading, metrics.spacing.md)
+                        .allowsHitTesting(false)
+                }
+                Spacer(minLength: metrics.spacing.md)
+            }
             if showActionGroup {
                 actionGroup(
                     pillLabel: pillLabel, formPrimaryShortcut: formPrimaryShortcut,
@@ -1075,6 +1142,42 @@ struct RootPaletteView: View {
         .padding(.horizontal, metrics.spacing.md)
         .frame(height: metrics.size.bottomBarHeight)
         .frame(maxWidth: .infinity)
+    }
+
+    private func selectionSummaryView(_ summary: PaletteSelectionSummary) -> some View {
+        HStack(spacing: 5) {
+            Text(summary.title)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Theme.Colors.textSecondary)
+                .lineLimit(1)
+            if let subtitle = summary.subtitle, !subtitle.isEmpty {
+                Text("·")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.Colors.textTertiary)
+                Text(subtitle)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.Colors.textTertiary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+        }
+    }
+
+    private func triggerContentSettle() {
+        guard !isCollapsed, Motion.isEnabled else {
+            contentSettled = true
+            return
+        }
+        contentSettled = false
+        Task { @MainActor in
+            guard vm.isVisible, !isCollapsed, Motion.isEnabled else {
+                contentSettled = true
+                return
+            }
+            withAnimation(.timingCurve(0.16, 1, 0.3, 1, duration: 0.16)) {
+                contentSettled = true
+            }
+        }
     }
 
     private var appMenuButton: some View {
@@ -1725,6 +1828,26 @@ private struct MenuCircleButton: View {
     }
 }
 
+private struct ClearSearchButton: View {
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark.circle.fill")
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(hovered ? Theme.Colors.textSecondary : Theme.Colors.textTertiary)
+                .frame(width: 22, height: 22)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .animation(.easeOut(duration: Theme.Duration.hover), value: hovered)
+        .help(String(localized: "Clear search"))
+        .accessibilityLabel(String(localized: "Clear search"))
+    }
+}
+
 /// Hover state lives here, so lighting the chevron never re-renders the header around it.
 private struct HeaderBackButton: View {
     let help: String
@@ -1813,31 +1936,31 @@ private struct PastedTextChip: View {
     }
 
     var body: some View {
-        HStack(spacing: Theme.Spacing.xs) {
+        HStack(spacing: Theme.Spacing.sm) {
             Image(systemName: hovered ? "xmark.circle.fill" : "doc.on.clipboard")
-                .font(.system(size: 11))
-                .foregroundStyle(hovered ? Theme.Colors.textTertiary : Theme.Colors.textSecondary)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(hovered ? Theme.Colors.textSecondary : Theme.Colors.textTertiary)
                 .onTapGesture(perform: onDismiss)
             Text(truncated)
-                .font(metrics.typography.searchField)
+                .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(Theme.Colors.textPrimary)
                 .lineLimit(1)
             if missing {
                 Text(String(localized: "Path Not Found"))
-                    .font(metrics.typography.searchField)
+                    .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(Theme.Colors.destructive)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(Capsule().fill(Theme.Colors.destructive.opacity(0.16)))
                     .lineLimit(1)
                     .allowsHitTesting(false)
             }
         }
-        .padding(.horizontal, Theme.Spacing.sm)
-        .padding(.vertical, 2)
-        .background(Theme.Colors.cardFill, in: RoundedRectangle(cornerRadius: Theme.Radius.attachmentChip))
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.Radius.attachmentChip)
-                .strokeBorder(Theme.Colors.cardStroke, lineWidth: 1)
-        )
-        .contentShape(Rectangle())
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(Capsule().fill(Theme.Colors.controlSurface))
+        .overlay(Capsule().strokeBorder(Theme.Colors.border, lineWidth: 1))
+        .contentShape(Capsule())
         .onTapGesture(perform: action)
         .onHover { hovered = $0 }
         .animation(.easeOut(duration: Theme.Duration.hover), value: hovered)

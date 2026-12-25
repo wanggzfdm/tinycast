@@ -41,20 +41,33 @@ files (upstream rewrites rows; the grid and content rows below must be re-applie
    installed editors (Cursor, VS Code, Antigravity, Zed, Windsurf, Trae, Sublime Text,
    IntelliJ IDEA, OpenIDEA, Xcode, Typora) filtered by folder/extension. `LauncherScreen`
    inserts these rows after the favorites slice and passes `pastedText` as the activation query.
-4. **Results grid** — `LauncherList` collapses runs of app/favorite rows into
-   `AppGridBlock`/`AppTile`; `LauncherScreen.move(_:axis:from:)` navigates the grid by
-   section. Upstream renders vertical rows and has no grid navigation — expect this hunk to
-   conflict on every launcher-list rewrite upstream.
+4. **Idle 1-row recommendation & categorized launcher** — `LauncherLayout`
+   (`Features/Launcher/Model/LauncherLayout.swift`) defines `Category` (`.apps`, `.tools`,
+   `.systemSettings`, `.systemActions`, `.meetings`), `categorizedSearchBuckets`,
+   `categorizedBrowseBuckets`, `idleRecommendations` (limit 6: favorites → suggestions → apps),
+   and `bands(fromSections:)`. `PaletteCoordinator` exposes 3-state `PalettePresentation`
+   (`.collapsed`, `.idle`, `.expanded`): opening the empty launcher (with no compact mode, pasted
+   chip, or leading meeting card) shows a single non-scrolling row of 6 recommendations with a
+   `Show All ↓` toggle, then expands downward on typing, `↓`, clipboard autofill, or click into
+   homogeneous sections (with section icons, counts, and hairline dividers). `LauncherScreen`
+   builds `[LauncherSection]` once as the single source of truth shared with `LauncherList`.
+   Upstream renders vertical rows and has no grid navigation — expect this hunk to conflict on
+   every launcher-list rewrite upstream.
 5. **Chinese apps and commands** — `BundleLocalization.scriptForms` maximizes a region-only
    tag (zh-CN → zh-Hans) so `zh-Hans.lproj` names are indexed; the launcher therefore
    displays and matches 微信-style names. Also: `.bundle(path:)` real-app icons for the
    Finder/Terminal rows, and localization entries for the three newer command names.
-6. **Tool chrome** — a `PaletteScreen.toolTitle` (default `nil`) docks a ZTools-style pill
-   (`ToolTitleBar` in `RootPaletteView`) where the search field sits: badge, name, ✕. The pill
-   replaces the back chevron, and the header grows a bottom margin while it shows. Screens set
-   `toolTitle` to opt in — today the JSON tool and extension forms. Note: the requirement must
-   live in the protocol declaration itself; an extension-only default is statically dispatched
-   through the `any PaletteScreen` existential and silently ignores overrides.
+6. **Palette chrome & polish** — `PaletteScreen.toolTitle` and `PaletteScreen.toolIcon`
+   (both default `nil` in the protocol declaration so `any PaletteScreen` dispatches dynamically)
+   dock a refined ZTools-style pill (`ToolTitleBar`: 28pt bordered capsule, 20×20 symbol badge,
+   13.5pt title, ✕) where the search field sits. `RootPaletteView` adds a 1pt outer rim stroke,
+   header hairline divider and bottom breathing room, clear-search button, proportional capsule
+   `PastedTextChip` (with Backspace dismiss in `PaletteWindowController.onBareBackspace` and
+   compact missing-path badge), subtle entrance settle animation, and bottom bar selection
+   summary via `PaletteScreen.footerSummary(at:)`. `PaletteWindowController` fades in on show
+   (keeping synchronous `orderOut` on hide) and animates frame transitions across `.collapsed`,
+   `.idle`, and `.expanded` presentations when visible. `PaletteCoordinator` evaluates clipboard
+   autofill before `windowController.show()` so pasted text opens directly at `.expanded` height.
 7. **Toolchain compatibility** — `HyperKeyEngine` spells out the init that Xcode 27's
    memberwise rules no longer need, so one source compiles on Xcode 26 and 27. Drop this when
    the repo requires Xcode 27 everywhere.

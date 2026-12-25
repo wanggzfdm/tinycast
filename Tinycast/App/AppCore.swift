@@ -359,6 +359,9 @@ final class AppCore {
             paletteCoordinator.onLauncherShown = { [weak self] in
                 self?.appleShortcutCoordinator.refresh()
             }
+            paletteCoordinator.hasLeadingLauncherCard = { [weak self] in
+                self?.calendarCoordinator.cardedMeeting != nil
+            }
             paletteCoordinator.onScreenOpening = { [weak self] mode in
                 switch mode {
                 case .menuSearch: self?.menuSearchCoordinator.load()

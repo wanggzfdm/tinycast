@@ -72,6 +72,11 @@ private extension MenuPanelCorner {
     }
 }
 
+struct PaletteSelectionSummary: Equatable {
+    let title: String
+    let subtitle: String?
+}
+
 /// One palette mode. `rows` is its single source of visible order, so selection indexes it.
 @MainActor protocol PaletteScreen {
     associatedtype Row: Identifiable
@@ -82,10 +87,15 @@ private extension MenuPanelCorner {
     var hidesSearchField: Bool { get }
     /// The title a tool screen docks where the search field sits; nil keeps the field merely hidden.
     var toolTitle: String? { get }
+    /// SF Symbol rendered in the tool pill badge when `toolTitle` is shown.
+    var toolIcon: String? { get }
     /// True when the footer and ⌘K still act with no rows — a form's action belongs to the screen.
     var actsWithoutRows: Bool { get }
     /// Where an open, a new query or a new filter puts the highlight; past row 0 it is centred.
     var landingSelection: Int { get }
+
+    /// Optional single-line selection summary shown in the palette bottom bar.
+    func footerSummary(at selection: Int) -> PaletteSelectionSummary?
 
     /// False when the selection can't be acted on, which hides the footer pill and swallows ⌘K.
     func hasPrimaryAction(at selection: Int) -> Bool
@@ -131,8 +141,10 @@ extension PaletteScreen {
     var hidesSearchField: Bool { false }
     /// The title a tool screen docks where the search field sits; nil keeps the field merely hidden.
     var toolTitle: String? { nil }
+    var toolIcon: String? { nil }
     var actsWithoutRows: Bool { false }
     var landingSelection: Int { 0 }
+    func footerSummary(at selection: Int) -> PaletteSelectionSummary? { nil }
     func ownsVerticalKeys(at selection: Int) -> Bool { false }
     func tabTarget(from selection: Int, backwards: Bool) -> Int? { nil }
     func tab(at selection: Int, backwards: Bool) -> Bool { false }

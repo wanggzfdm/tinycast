@@ -1,49 +1,45 @@
 import SwiftUI
 
+struct LauncherSection: Identifiable {
+    enum Style: Equatable {
+        case card
+        case grid
+        case list
+    }
+
+    struct Item: Identifiable {
+        let id: String
+        let row: LauncherScreen.Row
+        let flatIndex: Int
+        let favoriteSlot: Character?
+    }
+
+    let id: String
+    let title: String
+    let icon: String
+    let style: Style
+    let showsCount: Bool
+    let configure: (() -> Void)?
+    let configureHelp: String?
+    let items: [Item]
+}
+
 struct LauncherList: View {
 
     @Environment(\.metrics) private var metrics
-    let results: [AppEntry]
+    @Environment(RunningAppsMonitor.self) private var runningApps
+    let sections: [LauncherSection]
+    let isIdleSingleRow: Bool
     /// The flat row id the screen has selected, not an entry id: a fallback can repeat a result.
     let selectedRowID: String?
-    let favorites: [FavoritesStore.Item]
-    let meetingCount: Int
-    let suggestionCount: Int
-    let matchCount: Int
-    /// Content tools follow ordinary matches, unless clipboard text explicitly promotes them.
-    var tools: [AppEntry] = []
-    var toolsLead = false
     /// Changes only when the list should scroll, so mouse selection never yanks it.
     let scroll: ScrollIntent
     /// The card at flat index 0, when one leads. At most one ever does.
     var card: LeadCard?
-    var cardSelected = false
-    var onActivateCard: () -> Void = {}
-    var onCardActions: () -> Void = {}
-    let onActivate: (AppEntry) -> Void
-    let onActions: (AppEntry) -> Void
-    let onActivateFavorite: (Int) -> Void
-    let onFavoriteActions: (Int) -> Void
+    let onActivate: (Int) -> Void
+    let onActions: (Int) -> Void
+    let onExpandAll: () -> Void
     let onDropped: () -> Void
-    var files: FileSection?
-    /// The `Use "…" with` section, always last; nil when nothing is typed.
-    var fallbacks: FallbackSection?
-    @Environment(RunningAppsMonitor.self) private var runningApps
-
-    /// What the fallback section draws and where its rows go, addressed by position.
-    struct FallbackSection {
-        let title: String
-        let entries: [AppEntry]
-        let onActivate: (Int) -> Void
-        let onActions: (Int) -> Void
-        let onConfigure: () -> Void
-    }
-
-    struct FileSection {
-        let results: [FileSearchResult]
-        let onActivate: (Int) -> Void
-        let onActions: (Int) -> Void
-    }
 
     /// Calc answers a typed query and the card an empty one, so only one ever leads.
     enum LeadCard: Equatable {
@@ -59,6 +55,14 @@ struct LauncherList: View {
             }
         }
 
+        var icon: String {
+            switch self {
+            case .calc: return "function"
+            case .meeting: return "calendar"
+            case .color: return "paintpalette"
+            }
+        }
+
         var rowID: String {
             switch self {
             case .calc: return "calc-card"
@@ -68,216 +72,47 @@ struct LauncherList: View {
         }
     }
 
-    private enum Row: Identifiable {
-        case header(String)
-        /// Its own case, because only this header carries a gear.
-        case fallbackHeader(String)
-        case card(LeadCard)
-        case app(AppEntry)
-        case favorite(FavoritesStore.Item, index: Int)
-        case file(FileSearchResult, index: Int)
-        case fallback(AppEntry, index: Int)
-        var id: String {
-            switch self {
-            case .header(let title): return "header-" + title
-            case .fallbackHeader: return "fallback-header"
-            case .card(let card): return card.rowID
-            case .app(let app): return app.id
-            case .favorite(let favorite, _): return favorite.id
-            case .file(let result, _): return "file-" + result.id
-            case .fallback(let app, _): return "fallback-" + app.id
-            }
-        }
-    }
-
     private var firstRowSelected: Bool {
-        if card != nil { return cardSelected }
-        return selectedRowID != nil && selectedRowID == (favorites.first?.id ?? results.first?.id)
-    }
-
-    private var fileRows: [Row] {
-        guard let files else { return [] }
-        return [.header(String(localized: "Files"))]
-            + files.results.enumerated().map { Row.file($1, index: $0) }
-    }
-
-    /// Every row the fallback section contributes, always after the results.
-    private var fallbackRows: [Row] {
-        guard let fallbacks else { return [] }
-        return [.fallbackHeader(fallbacks.title)]
-            + fallbacks.entries.enumerated().map { Row.fallback($1, index: $0) }
-    }
-
-    private var rows: [Row] {
-        var rows: [Row] = []
-        if let card { rows = [.header(card.sectionTitle), .card(card)] }
-        let meetings = results.prefix(meetingCount)
-        let suggestions = results.dropFirst(meetingCount).prefix(suggestionCount)
-        let pinnedCount = meetingCount + suggestionCount
-        let matches = results.dropFirst(pinnedCount).prefix(matchCount)
-        let rest = results.dropFirst(pinnedCount + matchCount)
-        var grouped: [AppEntry.Kind: [AppEntry]] = [:]
-        for app in rest { grouped[app.kind, default: []].append(app) }
-        if !favorites.isEmpty {
-            rows.append(.header(String(localized: "Favorites")))
-            rows.append(
-                contentsOf: favorites.enumerated().map {
-                    .favorite($1, index: $0)
-                })
-        }
-        if !meetings.isEmpty {
-            rows.append(.header(AppEntry.Kind.meeting.descriptor.sectionTitle.resolved()))
-            rows.append(contentsOf: meetings.map { .app($0) })
-        }
-        if !suggestions.isEmpty {
-            rows.append(.header(String(localized: "Suggestions")))
-            rows.append(contentsOf: suggestions.map { .app($0) })
-        }
-        if toolsLead, !tools.isEmpty {
-            rows.append(.header(String(localized: "工具")))
-            rows.append(contentsOf: tools.map { .app($0) })
-        }
-        if !matches.isEmpty {
-            rows.append(.header(String(localized: "Results")))
-            rows.append(contentsOf: matches.map { .app($0) })
-        }
-        // Publication order, so rows match the flat index.
-        let kinds: [AppEntry.Kind] = [
-            .meeting, .application, .systemSettings, .extensionCommand, .quicklink, .appleShortcut,
-            .snippet, .systemAction, .windowLayout, .windowRoom, .windowCommand, .customCommand,
-            .quickAction, .command
-        ]
-        for kind in kinds {
-            guard let group = grouped[kind], !group.isEmpty else { continue }
-            rows.append(.header(kind.descriptor.sectionTitle.resolved()))
-            rows.append(contentsOf: group.map { .app($0) })
-        }
-        if !toolsLead, !tools.isEmpty {
-            rows.append(.header(String(localized: "工具")))
-            rows.append(contentsOf: tools.map { .app($0) })
-        }
-        // A missing kind would make every later row activate its neighbour: assert instead.
-        assert(
-            grouped.keys.allSatisfy(kinds.contains),
-            "kind missing from the launcher's section order: "
-                + grouped.keys.filter { !kinds.contains($0) }.map(\.rawValue).joined(separator: ", "))
-        return rows + fileRows + fallbackRows
-    }
-
-    private var gridColumns: Int { 6 }
-
-    /// A run of adjacent tile rows — apps and entry favorites — renders as one grid; a file
-    /// favorite or any other row stands alone and breaks the run.
-    private enum Block: Identifiable {
-        case single(Row)
-        case grid([AppGridBlock.Tile])
-        var id: String {
-            switch self {
-            case .single(let row): return row.id
-            case .grid(let tiles): return "grid-" + (tiles.first?.id ?? "grid")
-            }
-        }
-    }
-
-    private var blocks: [Block] {
-        var blocks: [Block] = []
-        var run: [AppGridBlock.Tile] = []
-        func flush() {
-            guard !run.isEmpty else { return }
-            blocks.append(.grid(run))
-            run = []
-        }
-        for row in rows {
-            switch row {
-            case .app(let app):
-                run.append(
-                    .init(app: app, slot: nil, activate: { onActivate(app) }, actions: { onActions(app) }))
-            case .favorite(.entry(let entry), let index):
-                run.append(
-                    .init(
-                        app: entry, slot: FavoriteSlots.digit(at: index),
-                        activate: { onActivateFavorite(index) }, actions: { onFavoriteActions(index) }))
-            default:
-                flush()
-                blocks.append(.single(row))
-            }
-        }
-        flush()
-        return blocks
+        guard let firstID = sections.first?.items.first?.id else { return false }
+        return selectedRowID == firstID
     }
 
     var body: some View {
-        let rows = rows
-        return Group {
-            if results.isEmpty && favorites.isEmpty && card == nil && files == nil && fallbacks == nil {
+        Group {
+            if sections.isEmpty {
                 EmptyResults(text: String(localized: "No apps found"))
+            } else if isIdleSingleRow, let section = sections.first {
+                VStack(spacing: 0) {
+                    SectionHeader(
+                        title: section.title, isFirst: true, icon: section.icon,
+                        trailingTitle: String(localized: "Show All"),
+                        trailingShortcut: "↓",
+                        onTrailingAction: onExpandAll)
+                    AppGridBlock(
+                        tiles: tiles(for: section),
+                        columns: LauncherLayout.gridColumns,
+                        selectedRowID: selectedRowID,
+                        running: { runningApps.isRunning($0) },
+                        dragFor: { drag(for: $0) })
+                }
+                .padding(.horizontal, metrics.spacing.md)
+                .padding(.top, metrics.spacing.xs)
+                .padding(.bottom, metrics.spacing.xs)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(spacing: 0) {
-                            ForEach(blocks) { block in
-                                switch block {
-                                case .grid(let tiles):
-                                    AppGridBlock(
-                                        tiles: tiles, columns: gridColumns,
-                                        selectedRowID: selectedRowID,
-                                        running: { runningApps.isRunning($0) },
-                                        dragFor: { drag(for: $0) })
-                                case .single(let row):
-                                    switch row {
-                                case .header(let title):
-                                    SectionHeader(title: title, isFirst: row.id == rows.first?.id)
-                                case .fallbackHeader(let title):
-                                    SectionHeader(
-                                        title: title, isFirst: row.id == rows.first?.id,
-                                        configure: fallbacks?.onConfigure,
-                                        configureHelp: String(localized: "Configure Fallbacks…"))
-                                case .card(let card):
-                                    LeadCardView(card: card, selected: cardSelected)
-                                        .contentShape(Rectangle())
-                                        .onTapGesture(perform: onActivateCard)
-                                        .onRightClick(perform: onCardActions)
-                                        .padding(.bottom, metrics.spacing.xs)
-                                        .selectionFrame(cardSelected)
-                                case .app(let app):
-                                    AppRow(
-                                        app: app,
-                                        selected: app.id == selectedRowID,
-                                        running: runningApps.isRunning(app),
-                                        slot: nil
-                                    )
-                                    .contentShape(Rectangle())
-                                    .onRowTap(drag: drag(for: app)) { onActivate(app) }
-                                    .onRightClick { onActions(app) }
-                                    .selectionFrame(app.id == selectedRowID)
-                                case .favorite(let favorite, let index):
-                                    favoriteRow(favorite, index: index)
-                                        .contentShape(Rectangle())
-                                        .onRowTap(drag: drag(for: favorite)) { onActivateFavorite(index) }
-                                        .onRightClick { onFavoriteActions(index) }
-                                        .selectionFrame(favorite.id == selectedRowID)
-                                case .file(let result, let index):
-                                    FileSearchRow(
-                                        result: result, selected: row.id == selectedRowID,
-                                        showsLocation: true
-                                    )
-                                    .contentShape(Rectangle())
-                                    .onRowTap(drag: result.rowDrag(dropped: onDropped)) {
-                                        files?.onActivate(index)
-                                    }
-                                    .onRightClick { files?.onActions(index) }
-                                    .selectionFrame(row.id == selectedRowID)
-                                case .fallback(let app, let index):
-                                    AppRow(
-                                        app: app, selected: row.id == selectedRowID, running: false,
-                                        slot: nil
-                                    )
-                                    .contentShape(Rectangle())
-                                    .onTapGesture { fallbacks?.onActivate(index) }
-                                    .onRightClick { fallbacks?.onActions(index) }
-                                    .selectionFrame(row.id == selectedRowID)
-                                    }
-                                }
+                            ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
+                                SectionHeader(
+                                    title: section.title,
+                                    isFirst: index == 0,
+                                    icon: section.icon,
+                                    count: section.showsCount ? section.items.count : nil,
+                                    showsTopDivider: index > 0,
+                                    configure: section.configure,
+                                    configureHelp: section.configureHelp ?? String(localized: "Configure…"))
+                                sectionBody(section)
                             }
                         }
                         .padding(.horizontal, metrics.spacing.md)
@@ -297,24 +132,74 @@ struct LauncherList: View {
     }
 
     @ViewBuilder
-    private func favoriteRow(_ favorite: FavoritesStore.Item, index: Int) -> some View {
-        let slot = FavoriteSlots.digit(at: index)
-        switch favorite {
-        case .entry(let entry):
-            AppRow(
-                app: entry, selected: favorite.id == selectedRowID,
-                running: runningApps.isRunning(entry), slot: slot)
-        case .file(let file):
-            FileSearchRow(
-                result: file, selected: favorite.id == selectedRowID,
-                showsLocation: true, slot: slot)
+    private func sectionBody(_ section: LauncherSection) -> some View {
+        switch section.style {
+        case .card:
+            if let card, let item = section.items.first {
+                let selected = item.id == selectedRowID
+                LeadCardView(card: card, selected: selected)
+                    .contentShape(Rectangle())
+                    .onTapGesture { onActivate(item.flatIndex) }
+                    .onRightClick { onActions(item.flatIndex) }
+                    .padding(.bottom, metrics.spacing.xs)
+                    .selectionFrame(selected)
+            }
+        case .grid:
+            AppGridBlock(
+                tiles: tiles(for: section),
+                columns: LauncherLayout.gridColumns,
+                selectedRowID: selectedRowID,
+                running: { runningApps.isRunning($0) },
+                dragFor: { drag(for: $0) })
+        case .list:
+            ForEach(section.items) { item in
+                listRow(item)
+            }
         }
     }
 
-    private func drag(for favorite: FavoritesStore.Item) -> RowDrag? {
-        switch favorite {
-        case .entry(let entry): drag(for: entry)
-        case .file(let file): file.rowDrag(dropped: onDropped)
+    @ViewBuilder
+    private func listRow(_ item: LauncherSection.Item) -> some View {
+        let selected = item.id == selectedRowID
+        switch item.row {
+        case .entry(let app):
+            AppRow(
+                app: app, selected: selected,
+                running: runningApps.isRunning(app), slot: item.favoriteSlot
+            )
+            .contentShape(Rectangle())
+            .onRowTap(drag: drag(for: app)) { onActivate(item.flatIndex) }
+            .onRightClick { onActions(item.flatIndex) }
+            .selectionFrame(selected)
+        case .file(let result):
+            FileSearchRow(
+                result: result, selected: selected,
+                showsLocation: true, slot: item.favoriteSlot
+            )
+            .contentShape(Rectangle())
+            .onRowTap(drag: result.rowDrag(dropped: onDropped)) { onActivate(item.flatIndex) }
+            .onRightClick { onActions(item.flatIndex) }
+            .selectionFrame(selected)
+        case .fallback(_, let app):
+            AppRow(app: app, selected: selected, running: false, slot: nil)
+                .contentShape(Rectangle())
+                .onTapGesture { onActivate(item.flatIndex) }
+                .onRightClick { onActions(item.flatIndex) }
+                .selectionFrame(selected)
+        case .calc, .meeting, .color:
+            EmptyView()
+        }
+    }
+
+    private func tiles(for section: LauncherSection) -> [AppGridBlock.Tile] {
+        section.items.compactMap { item in
+            guard case .entry(let app) = item.row else { return nil }
+            return AppGridBlock.Tile(
+                id: item.id,
+                app: app,
+                slot: item.favoriteSlot,
+                activate: { onActivate(item.flatIndex) },
+                actions: { onActions(item.flatIndex) })
         }
     }
 
@@ -439,6 +324,14 @@ private struct AppRow: View {
         .background(
             RoundedRectangle(cornerRadius: metrics.radius.row, style: .continuous)
                 .fill(fill)
+                .overlay(
+                    RoundedRectangle(cornerRadius: metrics.radius.row, style: .continuous)
+                        .fill(selected ? Color.accentColor.opacity(0.08) : .clear)
+                )
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: metrics.radius.row, style: .continuous)
+                .strokeBorder(selected ? Color.accentColor.opacity(0.45) : .clear, lineWidth: 1)
         )
         .armedHover($hovered)
     }
@@ -448,11 +341,11 @@ private struct AppRow: View {
 private struct AppGridBlock: View {
 
     struct Tile: Identifiable {
+        let id: String
         let app: AppEntry
         let slot: Character?
         let activate: () -> Void
         let actions: () -> Void
-        var id: String { app.id }
     }
 
     @Environment(\.metrics) private var metrics
@@ -469,13 +362,16 @@ private struct AppGridBlock: View {
     var body: some View {
         LazyVGrid(columns: tileColumns, spacing: metrics.spacing.xs) {
             ForEach(tiles) { tile in
+                let selected = tile.id == selectedRowID
                 AppTile(
                     app: tile.app, slot: tile.slot,
-                    selected: tile.app.id == selectedRowID,
+                    selected: selected,
                     running: running(tile.app),
                     drag: dragFor(tile.app),
                     onActivate: tile.activate,
                     onActions: tile.actions)
+                    .id(tile.id)
+                    .selectionFrame(selected)
             }
         }
         .padding(.vertical, metrics.spacing.xs)
@@ -504,32 +400,54 @@ private struct AppTile: View {
 
     var body: some View {
         VStack(spacing: metrics.spacing.xs) {
-            AppIconView(app: app, pointSize: 40)
-                .frame(width: 40, height: 40)
-                .overlay(alignment: .bottom) {
-                    if running {
-                        Circle().fill(.secondary).frame(width: 5, height: 5).offset(y: 1)
-                    }
-                }
+            AppIconView(app: app, pointSize: 42)
+                .frame(width: 42, height: 42)
+                .shadow(
+                    color: .black.opacity(selected ? 0.22 : 0.10),
+                    radius: selected ? 5 : 2, y: selected ? 2 : 1)
             Text(app.name)
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(Theme.Colors.textPrimary)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity)
+        }
+        .padding(.top, 10)
+        .padding(.bottom, 9)
+        .padding(.horizontal, 6)
+        .background(
+            RoundedRectangle(cornerRadius: metrics.radius.emojiCell, style: .continuous)
+                .fill(fill)
+                .overlay(
+                    RoundedRectangle(cornerRadius: metrics.radius.emojiCell, style: .continuous)
+                        .fill(selected ? Color.accentColor.opacity(0.14) : .clear)
+                )
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: metrics.radius.emojiCell, style: .continuous)
+                .strokeBorder(selected ? Color.accentColor.opacity(0.75) : .clear, lineWidth: 1.5)
+        )
+        .overlay(alignment: .topTrailing) {
             if let slot, palette.commandHeld {
-                HStack(spacing: metrics.spacing.xxs) {
-                    KeyCapChip(text: "⌘", style: .outline)
-                    KeyCapChip(text: String(slot), style: .outline)
+                HStack(spacing: 1) {
+                    KeyCapChip(text: "⌘", style: .outline, scale: .compact)
+                    KeyCapChip(text: String(slot), style: .outline, scale: .compact)
                 }
+                .padding(5)
                 .allowsHitTesting(false)
             }
         }
-        .padding(.vertical, metrics.spacing.sm)
-        .padding(.horizontal, metrics.spacing.xxs)
-        .background(RoundedRectangle(cornerRadius: metrics.radius.row, style: .continuous).fill(fill))
-        .overlay(
-            RoundedRectangle(cornerRadius: metrics.radius.row, style: .continuous)
-                .strokeBorder(selected ? Theme.Colors.selection : .clear, lineWidth: 1.5))
+        .overlay(alignment: .bottom) {
+            if running {
+                Capsule()
+                    .fill(selected ? Color.accentColor : Theme.Colors.textSecondary)
+                    .frame(width: 10, height: 2.5)
+                    .padding(.bottom, 3)
+                    .allowsHitTesting(false)
+            }
+        }
+        .scaleEffect(selected ? 1.02 : (hovered ? 1.01 : 1.0))
+        .animation(Motion.isEnabled ? .easeOut(duration: 0.12) : nil, value: selected)
+        .animation(Motion.isEnabled ? .easeOut(duration: 0.12) : nil, value: hovered)
         .contentShape(Rectangle())
         .onRowTap(drag: drag, perform: onActivate)
         .onRightClick(perform: onActions)

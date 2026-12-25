@@ -1,5 +1,11 @@
 import AppKit
 
+enum PalettePresentation: Equatable {
+    case collapsed
+    case idle
+    case expanded
+}
+
 /// Owns summoning the palette and nothing else; where and how big stays with the controller.
 @MainActor
 final class PaletteCoordinator {
@@ -16,6 +22,8 @@ final class PaletteCoordinator {
     var onLauncherShown: (() -> Void)?
     /// Screens that snapshot other apps re-read them on every open, a restored one included.
     var onScreenOpening: ((PaletteMode) -> Void)?
+    /// Reports whether the launcher currently leads with a card, which forces expanded height.
+    var hasLeadingLauncherCard: (() -> Bool)?
 
     init(
         palette: PaletteState,
@@ -105,6 +113,14 @@ final class PaletteCoordinator {
         if let query { palette.query = query }
         // Before the show: `targetApp` must still name the app in front, and no row may pop in.
         onScreenOpening?(palette.mode)
+        var shouldRetryAutofill = false
+        if palette.mode == .launcher, query == nil, settings.clipboardAutoFillLauncher {
+            switch autofillVerdict {
+            case .filled(let text): palette.pastedText = text
+            case .waiting: shouldRetryAutofill = true
+            case .missed: break
+            }
+        }
         windowController.show()
         if palette.mode == .fileSearch { fileSearch.search(palette.query) }
         if palette.mode == .menuSearch { menuSearch.filter(palette.query) }
@@ -113,13 +129,7 @@ final class PaletteCoordinator {
         if palette.mode == .launcher {
             Task { await appIndex.refresh() }
             onLauncherShown?()
-            if query == nil, settings.clipboardAutoFillLauncher {
-                switch autofillVerdict {
-                case .filled(let text): palette.pastedText = text
-                case .waiting: retryAutofill()
-                case .missed: break
-                }
-            }
+            if shouldRetryAutofill { retryAutofill() }
         }
     }
 
@@ -156,12 +166,32 @@ final class PaletteCoordinator {
             && palette.query.trimmingCharacters(in: .whitespaces).isEmpty
     }
 
+    var paletteIsIdle: Bool {
+        !paletteIsCollapsed
+            && !palette.forceExpanded
+            && palette.mode == .launcher
+            && palette.argumentEntryID == nil
+            && palette.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && (palette.pastedText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            && !(hasLeadingLauncherCard?() ?? false)
+    }
+
+    var palettePresentation: PalettePresentation {
+        if paletteIsCollapsed { return .collapsed }
+        if paletteIsIdle { return .idle }
+        return .expanded
+    }
+
     func expandFromCompact() {
         palette.forceExpanded = true
     }
 
+    func expandFromIdle() {
+        palette.forceExpanded = true
+    }
+
     func syncPaletteSize() {
-        windowController.applyCollapsed(paletteIsCollapsed)
+        windowController.applyPresentation(palettePresentation)
     }
 
     // MARK: - Dragging

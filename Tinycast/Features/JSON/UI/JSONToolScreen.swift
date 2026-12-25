@@ -18,6 +18,7 @@ extension JSONToolScreen: PaletteScreen {
     var primaryActionTitle: String { "" }
     var hidesSearchField: Bool { true }
     var toolTitle: String? { String(localized: "JSON Tool") }
+    var toolIcon: String? { "curlybraces" }
     var actsWithoutRows: Bool { false }
     var landingSelection: Int { 0 }
 

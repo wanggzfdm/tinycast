@@ -19,6 +19,7 @@ extension WebToolScreen: PaletteScreen {
     var primaryActionTitle: String { "" }
     var hidesSearchField: Bool { true }
     var toolTitle: String? { String(localized: "Web Calendar") }
+    var toolIcon: String? { "calendar" }
     var actsWithoutRows: Bool { false }
     var landingSelection: Int { 0 }
 

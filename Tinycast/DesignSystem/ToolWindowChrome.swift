@@ -4,20 +4,20 @@ import SwiftUI
 /// Shared by the palette's tool screens and the standalone tool windows, so both read alike.
 struct ToolTitleBar: View {
     let title: String
+    var icon: String = "wrench.and.screwdriver"
     let onClose: () -> Void
 
     @State private var hovered = false
-    @Environment(\.metrics) private var metrics
 
     var body: some View {
         HStack(spacing: Theme.Spacing.sm) {
-            Image(systemName: "wrench.and.screwdriver")
-                .font(.system(size: 10, weight: .medium))
+            Image(systemName: icon)
+                .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(Theme.Colors.textPrimary)
                 .frame(width: 20, height: 20)
-                .background(RoundedRectangle(cornerRadius: 5).fill(Theme.Colors.controlHover))
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Theme.Colors.controlHover))
             Text(title)
-                .font(metrics.typography.searchField.weight(.semibold))
+                .font(.system(size: 13.5, weight: .semibold))
                 .foregroundStyle(Theme.Colors.textPrimary)
                 .lineLimit(1)
             Capsule()
@@ -27,7 +27,7 @@ struct ToolTitleBar: View {
                 Image(systemName: "xmark")
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(hovered ? Theme.Colors.textPrimary : Theme.Colors.textSecondary)
-                    .frame(width: 22, height: 22)
+                    .frame(width: 20, height: 20)
                     .background(Circle().fill(Theme.Colors.controlHover.opacity(hovered ? 1 : 0)))
             }
             .buttonStyle(.plain)
@@ -35,10 +35,11 @@ struct ToolTitleBar: View {
             .animation(.easeOut(duration: Theme.Duration.hover), value: hovered)
             .help("Close")
         }
-        .padding(.leading, 6)
-        .padding(.trailing, 5)
-        .frame(height: 32)
+        .padding(.leading, 4)
+        .padding(.trailing, 4)
+        .frame(height: 28)
         .background(Capsule().fill(Theme.Colors.controlSurface))
+        .overlay(Capsule().strokeBorder(Theme.Colors.border, lineWidth: 1))
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
     }

@@ -13,10 +13,12 @@ struct LauncherScreen: PaletteScreen {
     /// The join card's meeting, resolved by the coordinator; nil unless one is due.
     let meeting: MeetingEvent?
     let now: Date
+    let isIdleSingleRow: Bool
     let openActions: () -> Void
     let openArgumentOptions: (String) -> Void
     /// Called when an action reorders the list, so the highlight scrolls back into view.
     let scrollToFollow: () -> Void
+    let onExpandAll: () -> Void
 
     private let results: [AppEntry]
     /// Content tools move below ordinary results, except clipboard text promotes them above app grids.
@@ -35,15 +37,17 @@ struct LauncherScreen: PaletteScreen {
     private let files: [FileSearchResult]
     /// The `Use "…" with` section, below every result; empty unless something is typed.
     private let fallbacks: [(fallback: Fallback, entry: AppEntry)]
+    private let sections: [LauncherSection]
+    private let layoutBands: [LauncherLayout.Band]
     /// Resolved in `init`: the palette indexes this several times per event, so it can't recompute.
     let rows: [Row]
 
     init(
         appIndex: AppIndex, favorites: FavoritesStore, visibility: VisibilityStore,
         currencyRates: CurrencyRateStore, core: AppCore, vm: PaletteState, running: Bool,
-        meeting: MeetingEvent?, now: Date,
+        meeting: MeetingEvent?, now: Date, isIdleSingleRow: Bool = false,
         openActions: @escaping () -> Void, openArgumentOptions: @escaping (String) -> Void,
-        scrollToFollow: @escaping () -> Void
+        scrollToFollow: @escaping () -> Void, onExpandAll: @escaping () -> Void = {}
     ) {
         self.appIndex = appIndex
         self.favorites = favorites
@@ -52,9 +56,11 @@ struct LauncherScreen: PaletteScreen {
         self.vm = vm
         self.running = running
         self.now = now
+        self.isIdleSingleRow = isIdleSingleRow
         self.openActions = openActions
         self.openArgumentOptions = openArgumentOptions
         self.scrollToFollow = scrollToFollow
+        self.onExpandAll = onExpandAll
 
         // Listed even when hidden from search: the shortcut that opened it must still be answered.
         let pinned = vm.argumentEntryID.flatMap(core.customCommands.command(entryID:))
@@ -131,13 +137,6 @@ struct LauncherScreen: PaletteScreen {
         }
         let toolsLead = LauncherContentPlacement.toolsLead(
             query: vm.query, pastedText: vm.pastedText)
-        let insertion = (pinsFavorites ? ordered.meetingCount : 0)
-            + (pinsFavorites ? ordered.suggestionCount : 0)
-        let displayedResults = toolsLead
-            ? Array(results.prefix(insertion)) + tools + Array(results.dropFirst(insertion))
-            : results + tools
-        let entries = pinnedFavorites.map(Row.init) + displayedResults.map(Row.entry)
-            + files.map(Row.file) + fallbacks.map { Row.fallback($0.fallback, $0.entry) }
         // At most one of them leads, so the flat index keeps a single-row offset.
         let meeting = pinsFavorites ? meeting : nil
         self.meeting = meeting
@@ -153,15 +152,152 @@ struct LauncherScreen: PaletteScreen {
         self.meetingCount = pinsFavorites ? ordered.meetingCount : 0
         self.suggestionCount = pinsFavorites ? ordered.suggestionCount : 0
         self.matchCount = matchCount
-        if let calc {
-            self.rows = [.calc(calc)] + entries
-        } else if let color {
-            self.rows = [.color(color)] + entries
-        } else if let meeting {
-            self.rows = [.meeting(meeting)] + entries
-        } else {
-            self.rows = entries
+        let card: LauncherList.LeadCard? =
+            if let calc {
+                .calc(calc)
+            } else if let color {
+                .color(color)
+            } else {
+                meeting.map { .meeting($0, now: now) }
+            }
+        let cardRow: Row? =
+            if let calc {
+                .calc(calc)
+            } else if let color {
+                .color(color)
+            } else {
+                meeting.map(Row.meeting)
+            }
+        var builtSections: [LauncherSection] = []
+        var nextIndex = 0
+        func appendSection(
+            id: String, title: String, icon: String, style: LauncherSection.Style,
+            showsCount: Bool, configure: (() -> Void)? = nil, configureHelp: String? = nil,
+            entries: [(row: Row, slot: Character?)]
+        ) {
+            guard !entries.isEmpty else { return }
+            let items = entries.map { pair in
+                defer { nextIndex += 1 }
+                return LauncherSection.Item(
+                    id: pair.row.id, row: pair.row, flatIndex: nextIndex, favoriteSlot: pair.slot)
+            }
+            builtSections.append(
+                LauncherSection(
+                    id: id, title: title, icon: icon, style: style, showsCount: showsCount,
+                    configure: configure, configureHelp: configureHelp, items: items))
         }
+        if isIdleSingleRow {
+            var favoriteSlots: [String: Character] = [:]
+            var favoriteEntries: [AppEntry] = []
+            for (index, item) in pinnedFavorites.enumerated() {
+                if case .entry(let entry) = item {
+                    favoriteEntries.append(entry)
+                    if let slot = FavoriteSlots.digit(at: index) {
+                        favoriteSlots[entry.id] = slot
+                    }
+                }
+            }
+            let suggestions = Array(results.dropFirst(self.meetingCount).prefix(self.suggestionCount))
+            let tail = results.dropFirst(self.meetingCount + self.suggestionCount)
+            let fallbackEntries = tail.filter { $0.kind == .application }
+                + tail.filter { $0.kind != .application }
+            let recommended = LauncherLayout.idleRecommendations(
+                favorites: favoriteEntries, suggestions: suggestions,
+                fallbackEntries: fallbackEntries, id: \.id)
+            appendSection(
+                id: "recommended", title: String(localized: "Recommended"), icon: "sparkles",
+                style: .grid, showsCount: false,
+                entries: recommended.map { (.entry($0), favoriteSlots[$0.id]) })
+        } else if !pinsFavorites {
+            if let card, let cardRow {
+                appendSection(
+                    id: "card", title: card.sectionTitle, icon: card.icon,
+                    style: .card, showsCount: false, entries: [(cardRow, nil)])
+            }
+            let buckets = LauncherLayout.categorizedSearchBuckets(
+                ranked: results, trailingTools: tools, category: { $0.kind.launcherCategory })
+            for bucket in buckets {
+                appendSection(
+                    id: "cat-\(bucket.category)",
+                    title: bucket.category.title,
+                    icon: bucket.category.icon,
+                    style: bucket.category.usesGrid ? .grid : .list,
+                    showsCount: true,
+                    entries: bucket.items.map { (.entry($0), nil) })
+            }
+            if !files.isEmpty {
+                appendSection(
+                    id: "files", title: String(localized: "Files"), icon: "doc",
+                    style: .list, showsCount: true,
+                    entries: files.map { (.file($0), nil) })
+            }
+            if !fallbacks.isEmpty {
+                appendSection(
+                    id: "fallbacks",
+                    title: Fallback.sectionTitle(query: vm.query),
+                    icon: "magnifyingglass",
+                    style: .list,
+                    showsCount: false,
+                    configure: core.fallbackCoordinator.showSettings,
+                    configureHelp: String(localized: "Configure Fallbacks…"),
+                    entries: fallbacks.map { (.fallback($0.fallback, $0.entry), nil) })
+            }
+        } else {
+            if let card, let cardRow {
+                appendSection(
+                    id: "card", title: card.sectionTitle, icon: card.icon,
+                    style: .card, showsCount: false, entries: [(cardRow, nil)])
+            }
+            if toolsLead, !tools.isEmpty {
+                appendSection(
+                    id: "quick-tools", title: String(localized: "Quick Tools"), icon: "bolt.fill",
+                    style: .list, showsCount: true,
+                    entries: tools.map { (.entry($0), nil) })
+            }
+            if !pinnedFavorites.isEmpty {
+                let allEntryFavorites = pinnedFavorites.allSatisfy {
+                    if case .entry = $0 { return true }
+                    return false
+                }
+                appendSection(
+                    id: "favorites", title: String(localized: "Favorites"), icon: "star.fill",
+                    style: allEntryFavorites ? .grid : .list, showsCount: false,
+                    entries: pinnedFavorites.enumerated().map { index, item in
+                        (Row(item), FavoriteSlots.digit(at: index))
+                    })
+            }
+            let meetings = Array(results.prefix(self.meetingCount))
+            if !meetings.isEmpty {
+                appendSection(
+                    id: "meetings", title: String(localized: "Meetings"), icon: "calendar",
+                    style: .list, showsCount: true,
+                    entries: meetings.map { (.entry($0), nil) })
+            }
+            let suggestions = Array(results.dropFirst(self.meetingCount).prefix(self.suggestionCount))
+            if !suggestions.isEmpty {
+                appendSection(
+                    id: "recommended", title: String(localized: "Recommended"), icon: "sparkles",
+                    style: .grid, showsCount: false,
+                    entries: suggestions.map { (.entry($0), nil) })
+            }
+            let browseEntries = Array(results.dropFirst(self.meetingCount + self.suggestionCount))
+                + (toolsLead ? [] : tools)
+            for bucket in LauncherLayout.categorizedBrowseBuckets(
+                entries: browseEntries, category: { $0.kind.launcherCategory })
+            {
+                appendSection(
+                    id: "cat-\(bucket.category)",
+                    title: bucket.category.title,
+                    icon: bucket.category.icon,
+                    style: bucket.category.usesGrid ? .grid : .list,
+                    showsCount: true,
+                    entries: bucket.items.map { (.entry($0), nil) })
+            }
+        }
+        self.sections = builtSections
+        self.layoutBands = LauncherLayout.bands(
+            fromSections: builtSections.map { (count: $0.items.count, isGrid: $0.style == .grid) })
+        self.rows = builtSections.flatMap { $0.items.map(\.row) }
     }
 
     /// The card is a row like any other, so the flat selection indexes `rows` with no offset.
@@ -368,93 +504,45 @@ struct LauncherScreen: PaletteScreen {
         return true
     }
 
+    func footerSummary(at selection: Int) -> PaletteSelectionSummary? {
+        guard let row = row(at: selection) else { return nil }
+        switch row {
+        case .calc(let result):
+            switch result.payload {
+            case .value(let display, _):
+                return PaletteSelectionSummary(title: display, subtitle: result.expression)
+            case .error(let message):
+                return PaletteSelectionSummary(title: message, subtitle: result.expression)
+            }
+        case .color(let color):
+            return PaletteSelectionSummary(
+                title: ColorFormat.primary(for: color).string(for: color),
+                subtitle: String(localized: "Color"))
+        case .meeting(let meeting):
+            return PaletteSelectionSummary(title: meeting.title, subtitle: meeting.calendarName)
+        case .entry(let app):
+            let subtitle: String? =
+                if let sub = app.subtitle, !sub.isEmpty {
+                    sub
+                } else if app.kind == .application && core.runningApps.isRunning(app) {
+                    String(localized: "Running")
+                } else {
+                    app.kindLabel
+                }
+            return PaletteSelectionSummary(title: app.name, subtitle: subtitle)
+        case .file(let result):
+            return PaletteSelectionSummary(title: result.name, subtitle: result.parentPath)
+        case .fallback(let fallback, let app):
+            return PaletteSelectionSummary(title: app.name, subtitle: fallback.openVerb)
+        }
+    }
+
     // MARK: - Grid navigation
 
-    /// The entry sections, in publication order: favorites, meetings, suggestions, results,
-    /// then one group per kind. Each is an independent grid; files and fallbacks stay vertical.
-    private struct EntrySection: Equatable {
-        let start: Int
-        let count: Int
-    }
-
-    private var gridColumns: Int { 6 }
-
-    private var cardOffset: Int { leadCard == nil ? 0 : 1 }
-
-    /// The entry plane the grid navigates: the flat rows, offset by a leading card.
-    private var entrySections: [EntrySection] {
-        var sections: [EntrySection] = []
-        var start = cardOffset
-        func add(_ count: Int) {
-            guard count > 0 else { return }
-            sections.append(EntrySection(start: start, count: count))
-            start += count
-        }
-        add(pinnedFavorites.count)
-        add(meetingCount)
-        add(suggestionCount)
-        if toolsLead { add(tools.count) }
-        add(matchCount)
-        let rest = results.dropFirst(meetingCount + suggestionCount + matchCount)
-        let ordered: [AppEntry.Kind] = [
-            .meeting, .application, .systemSettings, .extensionCommand, .quicklink, .appleShortcut,
-            .snippet, .systemAction, .windowLayout, .windowRoom, .windowCommand, .customCommand,
-            .quickAction, .command
-        ]
-        for kind in ordered {
-            add(rest.filter { $0.kind == kind }.count)
-        }
-        if !toolsLead { add(tools.count) }
-        return sections
-    }
-
-    /// Which entry section a flat selection lands in, and its in-section index; nil for a card,
-    /// a file, or a fallback row, which navigate flat instead of as a grid.
-    private func gridPosition(of selection: Int) -> (section: EntrySection, index: Int)? {
-        for section in entrySections {
-            if selection >= section.start, selection < section.start + section.count {
-                return (section, selection - section.start)
-            }
-        }
-        return nil
-    }
-
     func move(_ delta: Int, axis: PaletteAxis, from selection: Int) -> Int? {
-        guard let (section, index) = gridPosition(of: selection) else {
-            // Card, file, fallback: step the flat plane, or nil to hand the key to the palette.
-            let count = rows.count
-            guard count > 0 else { return nil }
-            if axis == .horizontal { return nil }
-            return min(max(selection + delta, 0), count - 1)
-        }
-        let columns = gridColumns
-        let count = section.count
-        switch axis {
-        case .horizontal:
-            return section.start + min(max(index + delta, 0), count - 1)
-        case .vertical:
-            if delta > 0 {
-                let next = index + columns
-                // Stay inside the section unless a lower partial row is still below.
-                if next < count { return section.start + next }
-                // A lower partial row in this section: clamp to its last cell.
-                if index / columns < (count - 1) / columns { return section.start + count - 1 }
-                // No more in this section: spill into the next at the same column.
-                let sections = entrySections
-                guard let position = sections.firstIndex(where: { $0 == section }) else { return nil }
-                guard position + 1 < sections.count else { return nil }
-                let nextSection = sections[position + 1]
-                return nextSection.start + min(index % columns, nextSection.count - 1)
-            } else {
-                if index - columns >= 0 { return section.start + (index - columns) }
-                let sections = entrySections
-                guard let position = sections.firstIndex(where: { $0 == section }) else { return nil }
-                guard position > 0 else { return nil }
-                let previous = sections[position - 1]
-                let lastRowStart = ((previous.count - 1) / columns) * columns
-                return previous.start + min(lastRowStart + index % columns, previous.count - 1)
-            }
-        }
+        let layoutAxis: LauncherLayout.Axis = axis == .horizontal ? .horizontal : .vertical
+        return LauncherLayout.move(
+            delta, axis: layoutAxis, from: selection, in: layoutBands, totalCount: rows.count)
     }
 
     /// Memoized per pasteboard generation: `init` runs per keystroke, so decoding file URLs on
@@ -573,10 +661,17 @@ struct LauncherScreen: PaletteScreen {
         return true
     }
 
-    /// ⌘1–⌘9/⌘0 — launch a favorite by position, in either palette size.
+    /// ⌘1–⌘9/⌘0 — launch a favorite by position, in either palette size or idle row.
     private func launchFavorite(at index: Int) -> Bool {
         guard pinnedFavorites.indices.contains(index) else { return false }
-        activate(at: index + (leadCard == nil ? 0 : 1))
+        switch pinnedFavorites[index] {
+        case .entry(let app):
+            core.launcherCoordinator.launch(
+                app, searchQuery: vm.pastedText ?? vm.query,
+                arguments: core.launcherCoordinator.argumentValues(for: app))
+        case .file(let file):
+            core.fileSearchCoordinator.open(file)
+        }
         return true
     }
 
@@ -624,7 +719,8 @@ struct LauncherScreen: PaletteScreen {
         } else {
             return false
         }
-        select(row: min(index - (leadCard == nil ? 0 : 1), max(reorderedEntryRows().count - 1, 0)))
+        vm.selection = min(max(index, 0), max(rows.count - 2, 0))
+        scrollToFollow()
         return true
     }
 
@@ -675,72 +771,55 @@ struct LauncherScreen: PaletteScreen {
     @ViewBuilder
     private func content(selection: Int, scroll: ScrollIntent) -> some View {
         LauncherList(
-            results: results,
+            sections: sections,
+            isIdleSingleRow: isIdleSingleRow,
             selectedRowID: row(at: selection)?.id,
-            favorites: pinnedFavorites,
-            meetingCount: meetingCount,
-            suggestionCount: suggestionCount,
-            matchCount: matchCount,
-            tools: tools,
-            toolsLead: toolsLead,
             scroll: scroll,
             card: leadCard,
-            cardSelected: isCardSelected(selection),
-            onActivateCard: {
-                vm.selection = 0
-                activate(at: 0)
-            },
-            onCardActions: {
-                guard hasPrimaryAction(at: 0) else { return }
-                vm.selection = 0
+            onActivate: { activate(at: $0) },
+            onActions: { index in
+                vm.selection = index
                 openActions()
             },
-            onActivate: {
-                core.launcherCoordinator.launch(
-                    $0, searchQuery: vm.query, arguments: core.launcherCoordinator.argumentValues(for: $0))
-            },
-            onActions: { app in
-                if let index = rows.firstIndex(of: .entry(app)) { vm.selection = index }
-                openActions()
-            },
-            onActivateFavorite: { _ = launchFavorite(at: $0) },
-            onFavoriteActions: {
-                vm.selection = $0 + (leadCard == nil ? 0 : 1)
-                openActions()
-            },
-            onDropped: { core.paletteCoordinator.dragLanded() },
-            files: fileSection,
-            fallbacks: fallbackSection
+            onExpandAll: onExpandAll,
+            onDropped: { core.paletteCoordinator.dragLanded() }
         )
     }
+}
 
-    private var fileSection: LauncherList.FileSection? {
-        guard !files.isEmpty else { return nil }
-        return LauncherList.FileSection(
-            results: files,
-            onActivate: { activate(at: fileRow(at: $0)) },
-            onActions: {
-                vm.selection = fileRow(at: $0)
-                openActions()
-            })
+private extension AppEntry.Kind {
+    var launcherCategory: LauncherLayout.Category {
+        switch self {
+        case .application: .apps
+        case .systemSettings: .systemSettings
+        case .command, .quickAction, .customCommand, .extensionCommand, .quicklink,
+            .appleShortcut, .snippet:
+            .tools
+        case .systemAction, .windowCommand, .windowLayout, .windowRoom:
+            .systemActions
+        case .meeting: .meetings
+        }
+    }
+}
+
+private extension LauncherLayout.Category {
+    var title: String {
+        switch self {
+        case .apps: String(localized: "Applications")
+        case .tools: String(localized: "工具")
+        case .systemSettings: String(localized: "System Settings")
+        case .systemActions: String(localized: "System Actions")
+        case .meetings: String(localized: "Meetings")
+        }
     }
 
-    private func fileRow(at index: Int) -> Int { rows.count - fallbacks.count - files.count + index }
-
-    /// Nil when nothing is typed, which is the one state the section has no input for.
-    private var fallbackSection: LauncherList.FallbackSection? {
-        guard !fallbacks.isEmpty else { return nil }
-        return LauncherList.FallbackSection(
-            title: Fallback.sectionTitle(query: vm.query),
-            entries: fallbacks.map(\.entry),
-            onActivate: { activate(at: fallbackRow(at: $0)) },
-            onActions: {
-                vm.selection = fallbackRow(at: $0)
-                openActions()
-            },
-            onConfigure: core.fallbackCoordinator.showSettings)
+    var icon: String {
+        switch self {
+        case .apps: "square.grid.2x2"
+        case .tools: "wrench.and.screwdriver"
+        case .systemSettings: "gearshape"
+        case .systemActions: "slider.horizontal.3"
+        case .meetings: "calendar"
+        }
     }
-
-    /// Fallbacks are the tail of `rows`, so a click maps to its flat index without a search.
-    private func fallbackRow(at index: Int) -> Int { rows.count - fallbacks.count + index }
 }
