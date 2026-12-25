@@ -46,7 +46,7 @@ enum DeepLinkConsentPolicy {
         switch id {
         case .fixGrammar, .rewrite, .translate, .bigBang, .summarize, .pasteSequentially, .openCamera,
             .joinNextMeeting, .copyMeetingLink, .openInCalendar, .captureWindowLayout, .openInBrowser,
-            .runShellCommand, .openInTerminal, .revealInFinder, .openInVisualStudioCode,
+            .runShellCommand, .openInTerminal, .revealInFinder, .openInEditor,
             .webCalendar, .createFile, .createFolder, .createReminder,
             .switchToPreviousRoom, .tidyCurrentRoom, .quit:
             true
@@ -56,7 +56,7 @@ enum DeepLinkConsentPolicy {
             .searchNotes, .createWindowLayout, .switchRoom, .createRoom, .createQuicklink,
             .searchQuicklinks, .importQuicklinks, .exportQuicklinks, .searchSnippets, .createSnippet,
             .exportSettings, .importSettings, .importFromRaycast, .settings, .about,
-            .support, .jsonFormatter:
+            .support, .jsonFormatter, .startTimer, .startPomodoro:
             false
         }
     }

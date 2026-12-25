@@ -62,6 +62,13 @@ struct BigBangTest {
         // Empty input is empty.
         check("empty text is empty", BigBang.words(in: "").isEmpty)
 
+        check("selectAll returns every word index", BigBang.selectAll(english) == Set(0..<4))
+        check("selectAll on empty is empty", BigBang.selectAll([]).isEmpty)
+
+        let encoded = BigBang.searchURL(for: "你好 world")?.absoluteString ?? ""
+        check("searchURL encodes Chinese and spaces", encoded.contains("q=") && encoded.contains("world"))
+        check("blank searchURL is nil", BigBang.searchURL(for: "   \n") == nil)
+
         if failures.isEmpty {
             print("bigbang-test: all passed")
         } else {

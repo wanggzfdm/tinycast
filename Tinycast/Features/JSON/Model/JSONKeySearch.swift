@@ -9,42 +9,55 @@ struct JSONTextMatch: Identifiable, Equatable {
 }
 
 extension JSONTool {
-    /// Case-insensitive full-text matches with source ranges, line numbers and line snippets.
-    static func textMatches(_ text: String, query: String) -> [JSONTextMatch] {
+    /// Matches occurrences using precomputed line starts so large documents stay responsive.
+    static func textMatches(_ text: String, query: String, caseSensitive: Bool = false) -> [JSONTextMatch] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !needle.isEmpty else { return [] }
         let source = text as NSString
-        let haystack = NSString(string: (text as NSString).lowercased)
-        let target = NSString(string: (needle as NSString).lowercased)
-        guard target.length > 0, haystack.length >= target.length else { return [] }
+        guard source.length > 0 else { return [] }
 
+        let lineStarts = computeLineStarts(in: source)
+        let options: NSString.CompareOptions = caseSensitive ? [] : [.caseInsensitive]
         var matches: [JSONTextMatch] = []
-        var search = NSRange(location: 0, length: haystack.length)
-        while search.location + target.length <= haystack.length {
-            let hit = haystack.range(of: target as String, options: [], range: search)
+        var search = NSRange(location: 0, length: source.length)
+
+        while search.length > 0 {
+            let hit = source.range(of: needle, options: options, range: search)
             guard hit.location != NSNotFound else { break }
-            let lineStart = haystack.lineStartPosition(before: hit.location)
-            let line = haystack.lineNumber(at: hit.location)
-            let lineEnd = min(haystack.length, lineStart + 200)
-            let lineText = source.substring(with: NSRange(location: lineStart, length: lineEnd - lineStart))
-            let snippet = lineText.trimmingCharacters(in: .whitespacesAndNewlines)
-            matches.append(JSONTextMatch(range: hit, line: line, snippet: snippet))
-            search = NSRange(location: NSMaxRange(hit), length: haystack.length - NSMaxRange(hit))
+            let lineIndex = lineIndex(for: hit.location, in: lineStarts)
+            let lineStart = lineStarts[lineIndex]
+            let lineEnd = lineIndex + 1 < lineStarts.count ? lineStarts[lineIndex + 1] : source.length
+            let snippetLength = min(200, max(0, lineEnd - lineStart))
+            let rawLine = source.substring(with: NSRange(location: lineStart, length: snippetLength))
+            let snippet = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            matches.append(JSONTextMatch(range: hit, line: lineIndex + 1, snippet: snippet))
+            let nextStart = NSMaxRange(hit)
+            guard nextStart <= source.length else { break }
+            search = NSRange(location: nextStart, length: source.length - nextStart)
         }
         return matches
     }
-}
 
-private extension NSString {
-    func lineStartPosition(before location: Int) -> Int {
-        var index = location
-        while index > 0, character(at: index - 1) != unichar(10) { index -= 1 }
-        return index
+    private static func computeLineStarts(in source: NSString) -> [Int] {
+        var starts = [0]
+        let length = source.length
+        for index in 0..<length where source.character(at: index) == 10 {
+            if index + 1 <= length { starts.append(index + 1) }
+        }
+        return starts
     }
 
-    func lineNumber(at location: Int) -> Int {
-        var line = 1
-        for index in 0..<location where character(at: index) == unichar(10) { line += 1 }
-        return line
+    private static func lineIndex(for location: Int, in lineStarts: [Int]) -> Int {
+        var low = 0
+        var high = lineStarts.count - 1
+        while low < high {
+            let mid = (low + high + 1) / 2
+            if lineStarts[mid] <= location {
+                low = mid
+            } else {
+                high = mid - 1
+            }
+        }
+        return low
     }
 }

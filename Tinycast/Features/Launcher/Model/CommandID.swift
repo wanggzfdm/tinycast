@@ -21,9 +21,11 @@ enum CommandID: String, CaseIterable, Sendable {
     case openInBrowser = "command:open-in-browser"
     case openInTerminal = "command:open-in-terminal"
     case revealInFinder = "command:reveal-in-finder"
-    case openInVisualStudioCode = "command:open-in-visual-studio-code"
+    case openInEditor = "command:open-in-editor"
     case jsonFormatter = "command:json-formatter"
     case createReminder = "command:create-reminder"
+    case startTimer = "command:start-timer"
+    case startPomodoro = "command:start-pomodoro"
     case createFile = "command:create-file"
     case createFolder = "command:create-folder"
     case runShellCommand = "command:run-shell-command"
@@ -106,9 +108,11 @@ enum CommandID: String, CaseIterable, Sendable {
         case .openInBrowser: return "Open in Browser"
         case .openInTerminal: return "Open in Terminal"
         case .revealInFinder: return "Reveal in Finder"
-        case .openInVisualStudioCode: return "用 Visual Studio Code 打开"
+        case .openInEditor: return "Open in Editor"
         case .jsonFormatter: return "Open in JSON Tool"
         case .createReminder: return "添加提醒"
+        case .startTimer: return "Start Timer"
+        case .startPomodoro: return "Start Pomodoro"
         case .createFile: return "创建文件"
         case .createFolder: return "创建文件夹"
         case .runShellCommand: return "Run Shell Command"
@@ -166,9 +170,10 @@ enum CommandID: String, CaseIterable, Sendable {
         case .openInBrowser: return "globe"
         case .openInTerminal: return "terminal"
         case .revealInFinder: return "folder"
-        case .openInVisualStudioCode: return "chevron.left.forwardslash.chevron.right"
+        case .openInEditor: return "chevron.left.forwardslash.chevron.right"
         case .jsonFormatter: return "curlybraces"
         case .createReminder: return "checklist.badge.plus"
+        case .startTimer, .startPomodoro: return "timer"
         case .createFile: return "doc.badge.plus"
         case .createFolder: return "folder.badge.plus"
         case .runShellCommand: return "terminal"
@@ -250,7 +255,7 @@ enum CommandID: String, CaseIterable, Sendable {
     /// Query-driven: the typed text is their input, so they are built where offered, never listed.
     var isQueryDriven: Bool {
         self == .openInBrowser || self == .runShellCommand || self == .openInTerminal
-            || self == .revealInFinder || self == .openInVisualStudioCode
+            || self == .revealInFinder || self == .openInEditor
     }
 
     /// A chord carries no query, and none should be able to terminate the app outright.

@@ -6,6 +6,15 @@ struct JSONToolError: Error, Equatable, LocalizedError {
     let message: String
     let line: Int
     let column: Int
+    let utf16Offset: Int?
+
+    init(message: String, line: Int, column: Int, utf16Offset: Int? = nil) {
+        self.message = message
+        self.line = line
+        self.column = column
+        self.utf16Offset = utf16Offset
+    }
+
     var errorDescription: String { "\(message) (line \(line), column \(column))" }
 }
 
@@ -31,11 +40,14 @@ struct JSONTreeNode: Identifiable {
         self.key = key
         self.value = value
         self.path = path
-        if value is [String: Any] {
+        if let dict = value as? [String: Any] {
             type = "object"
-            children = (value as! [String: Any]).keys.sorted().compactMap {
-                JSONTreeNode(key: $0, value: (value as! [String: Any])[$0]!,
-                             path: path == "." ? ".\($0)" : "\(path).\($0)")
+            children = dict.keys.sorted().compactMap { childKey in
+                dict[childKey].map {
+                    JSONTreeNode(
+                        key: childKey, value: $0,
+                        path: path == "." ? ".\(childKey)" : "\(path).\(childKey)")
+                }
             }
         } else if let array = value as? [Any] {
             type = "array"
@@ -62,8 +74,7 @@ struct JSONTreeNode: Identifiable {
     }
 }
 
-/// A brace/bracket pair a code-folding toggle can collapse: the UTF-16 offsets of the open and
-/// close marks, the nesting depth, and the line the open mark sits on.
+/// A brace/bracket pair a code-folding toggle can collapse.
 struct JSONFold: Equatable {
     let start: Int
     let end: Int
@@ -71,73 +82,185 @@ struct JSONFold: Equatable {
     let line: Int
 }
 
-/// JSON parse, format, minify, syntax tinting and filtering. Pure Foundation so a harness can
-/// compile it without AppKit or SwiftUI — the editor that consumes it lives in the UI layer.
+/// JSON parse, format, minify, syntax tinting and filtering. Pure Foundation + JavaScriptCore.
 enum JSONTool {
-    /// The whole text parses as JSON, which is what lets it earn the JSON tool's content row.
     static func isValid(_ text: String) -> Bool {
-        (try? parse(text)) != nil
+        (try? JSONParser.parse(text)) != nil
     }
 
-    /// Parses, rejecting trailing commas so a format round-trips instead of silently repairing.
+    static func parseValue(_ text: String) throws -> JSONDocumentValue {
+        try JSONParser.parse(text)
+    }
+
     static func parse(_ text: String) throws -> Any {
-        try rejectTrailingCommas(text)
-        do {
-            return try JSONSerialization.jsonObject(with: Data(text.utf8), options: [.fragmentsAllowed])
-        } catch {
-            let ns = error as NSError
-            let offset = ns.userInfo["NSJSONSerializationErrorIndex"] as? Int ?? text.utf8.count
-            let (line, column) = lineColumn(text, byteOffset: offset)
-            throw JSONToolError(message: ns.localizedDescription, line: line, column: column)
-        }
+        try JSONParser.parse(text).toFoundationObject()
     }
 
-    /// Pretty-printed, keys sorted, so the same input always formats the same way.
     static func format(_ text: String) throws -> String {
-        try serialize(try parse(text), options: [.prettyPrinted, .fragmentsAllowed, .withoutEscapingSlashes])
+        try format(text, options: JSONFormatOptions())
     }
 
-    /// One line, with the whitespace JSONSerialization emits stripped out.
+    static func format(_ text: String, options: JSONFormatOptions) throws -> String {
+        JSONSerializer.format(try JSONParser.parse(text), options: options)
+    }
+
     static func compact(_ text: String) throws -> String {
-        try serialize(try parse(text), options: [.fragmentsAllowed, .withoutEscapingSlashes])
+        try compact(text, sortKeys: false)
     }
 
-    /// Minifies, then re-encodes the result as a JSON string, for pasting into another JSON field.
+    static func compact(_ text: String, sortKeys: Bool) throws -> String {
+        JSONSerializer.compact(try JSONParser.parse(text), sortKeys: sortKeys)
+    }
+
+    static func escape(_ text: String) throws -> String {
+        try escapedCompact(text)
+    }
+
     static func escapedCompact(_ text: String) throws -> String {
         let compactJSON = try compact(text)
-        let wrapped = String(decoding: try JSONSerialization.data(withJSONObject: [compactJSON]), as: UTF8.self)
-        return String(wrapped.dropFirst().dropLast())
+        return JSONSerializer.escapeString(compactJSON)
     }
 
-    /// Compacts an already-parsed value — what a filter result is serialized back into.
-    static func compact(_ value: Any) throws -> String {
-        try serialize(value, options: [.fragmentsAllowed, .withoutEscapingSlashes])
-    }
-
-    /// Decodes one JSON string layer only when its contents form a JSON document.
-    static func decodeJSONDocumentStringOnce(_ text: String) -> String? {
-        guard let decoded = try? parse(text) as? String, isValid(decoded) else { return nil }
+    static func unescape(_ text: String) throws -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw JSONToolError(message: "Empty input", line: 1, column: 1, utf16Offset: 0)
+        }
+        let decoded: String
+        if trimmed.hasPrefix("\""), trimmed.hasSuffix("\""),
+            case .string(let inner) = try JSONParser.parse(trimmed)
+        {
+            decoded = inner
+        } else if trimmed.contains("\\\""),
+            case .string(let inner) = try JSONParser.parse("\"\(trimmed)\"")
+        {
+            decoded = inner
+        } else {
+            throw JSONToolError(message: "Input is not an escaped JSON string", line: 1, column: 1, utf16Offset: 0)
+        }
+        if let value = try? JSONParser.parse(decoded) {
+            return JSONSerializer.format(value)
+        }
         return decoded
     }
 
-    /// The one-based logical line number for every UTF-16 unit in the text.
+    static func compact(_ value: Any) throws -> String {
+        JSONSerializer.compact(JSONDocumentValue.fromFoundationObject(value))
+    }
+
+    static func decodeJSONDocumentStringOnce(_ text: String) -> String? {
+        guard case .string(let decoded)? = try? JSONParser.parse(text), isValid(decoded) else {
+            return nil
+        }
+        return decoded
+    }
+
     static func lineNumbers(for text: String) -> [Int] {
         var line = 1
         var result: [Int] = []
         result.reserveCapacity(text.utf16.count)
-        for character in text {
-            result.append(contentsOf: repeatElement(line, count: character.utf16.count))
-            if character == "\n" { line += 1 }
+        for unit in text.utf16 {
+            result.append(line)
+            if unit == 0x0A { line += 1 }
         }
         return result
     }
 
-    /// Logical lines, counting the empty line that trails a final newline.
     static func logicalLineCount(_ text: String) -> Int {
-        lineNumbers(for: text).last.map { $0 + (text.last == "\n" ? 1 : 0) } ?? 1
+        var count = 1
+        for unit in text.utf16 where unit == 0x0A { count += 1 }
+        return count
     }
 
-    /// A tagged token per key, value and punctuation mark, in editor order.
+    static func utf16Offset(in text: String, line targetLine: Int, column targetColumn: Int) -> Int {
+        let units = Array(text.utf16)
+        var line = 1
+        var index = 0
+        while index < units.count && line < targetLine {
+            if units[index] == 0x0A { line += 1 }
+            index += 1
+        }
+        let colOffset = max(0, targetColumn - 1)
+        var stepped = 0
+        while index < units.count && stepped < colOffset && units[index] != 0x0A {
+            index += 1
+            stepped += 1
+        }
+        return index
+    }
+
+    static func lineColumn(in text: String, utf16Offset: Int) -> (line: Int, column: Int) {
+        let limit = min(max(0, utf16Offset), text.utf16.count)
+        var line = 1
+        var column = 1
+        var index = 0
+        for unit in text.utf16 {
+            if index >= limit { break }
+            if unit == 0x0A {
+                line += 1
+                column = 1
+            } else {
+                column += 1
+            }
+            index += 1
+        }
+        return (line, column)
+    }
+
+    static func matchingBracket(in text: String, at utf16Offset: Int) -> (open: Int, close: Int)? {
+        let units = Array(text.utf16)
+        guard !units.isEmpty else { return nil }
+        let candidates = [utf16Offset, utf16Offset - 1]
+        guard let target = candidates.first(where: { units.indices.contains($0) && isBracket(units[$0]) })
+        else { return nil }
+
+        let stringMask = buildStringMask(units)
+        guard !stringMask[target] else { return nil }
+
+        let ch = units[target]
+        if ch == 0x7B || ch == 0x5B {
+            let expected: UInt16 = ch == 0x7B ? 0x7D : 0x5D
+            var depth = 0
+            for index in target..<units.count where !stringMask[index] {
+                if units[index] == ch { depth += 1 } else if units[index] == expected {
+                    depth -= 1
+                    if depth == 0 { return (target, index) }
+                }
+            }
+        } else {
+            let expected: UInt16 = ch == 0x7D ? 0x7B : 0x5B
+            var depth = 0
+            for index in stride(from: target, through: 0, by: -1) where !stringMask[index] {
+                if units[index] == ch { depth += 1 } else if units[index] == expected {
+                    depth -= 1
+                    if depth == 0 { return (index, target) }
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func isBracket(_ unit: UInt16) -> Bool {
+        unit == 0x7B || unit == 0x7D || unit == 0x5B || unit == 0x5D
+    }
+
+    private static func buildStringMask(_ units: [UInt16]) -> [Bool] {
+        var mask = Array(repeating: false, count: units.count)
+        var inString = false
+        var escaped = false
+        for i in units.indices {
+            let c = units[i]
+            if inString {
+                mask[i] = true
+                if escaped { escaped = false } else if c == 0x5C { escaped = true } else if c == 0x22 { inString = false }
+            } else if c == 0x22 {
+                mask[i] = true
+                inString = true
+            }
+        }
+        return mask
+    }
+
     static func syntaxTokens(_ text: String) -> [JSONSyntaxRange] {
         var result: [JSONSyntaxRange] = []
         let chars = Array(text.utf16)
@@ -147,8 +270,9 @@ enum JSONTool {
 
         func isWS(_ c: UInt16) -> Bool { c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0D }
         func kind(ofWord word: String) -> JSONSyntaxKind {
-            word == "true" || word == "false" ? .bool : word == "null" ? .null
-                : Double(word) != nil ? .number : .punctuation
+            if word == "true" || word == "false" { return .bool }
+            if word == "null" { return .null }
+            return Double(word) != nil ? .number : .punctuation
         }
 
         while pos < n {
@@ -160,9 +284,7 @@ enum JSONTool {
                 var escaped = false
                 while pos < n {
                     let ch = chars[pos]
-                    if escaped { escaped = false }
-                    else if ch == 0x5C { escaped = true }
-                    else if ch == 0x22 { pos += 1; break }
+                    if escaped { escaped = false } else if ch == 0x5C { escaped = true } else if ch == 0x22 { pos += 1; break }
                     pos += 1
                 }
                 var after = pos
@@ -177,21 +299,14 @@ enum JSONTool {
                 let word = String(decoding: chars[start..<pos], as: UTF16.self)
                 result.append(JSONSyntaxRange(nsRange: NSRange(location: start, length: pos - start), kind: kind(ofWord: word)))
             }
-            if pos < n && punct.contains(chars[pos]) {
-                let p = pos
-                pos += 1
-                result.append(JSONSyntaxRange(nsRange: NSRange(location: p, length: 1), kind: .punctuation))
-            }
         }
         return result
     }
 
-    /// The parsed text as a collapsible tree rooted at the document's value.
     static func tree(_ text: String) throws -> JSONTreeNode {
         JSONTreeNode(value: try parse(text))
     }
 
-    /// Every brace/bracket pair in source order, so the editor can offer one fold toggle each.
     static func folds(_ text: String) -> [JSONFold] {
         var result: [JSONFold] = []
         var stack: [(offset: Int, line: Int)] = []
@@ -199,12 +314,9 @@ enum JSONTool {
         var inString = false
         var escaped = false
         var index = 0
-        let units = Array(text.utf16)
-        for c in units {
+        for c in text.utf16 {
             if inString {
-                if escaped { escaped = false }
-                else if c == 0x5C { escaped = true }
-                else if c == 0x22 { inString = false }
+                if escaped { escaped = false } else if c == 0x5C { escaped = true } else if c == 0x22 { inString = false }
                 if c == 0x0A { line += 1 }
                 index += 1
                 continue
@@ -226,69 +338,25 @@ enum JSONTool {
         return result
     }
 
-    /// Evaluates a JS expression against the document, mirroring ZTools' `evalJsInContext`:
-    /// `this` is bound to the parsed value, the user's expression is appended to `this` and eval'd.
     static func filter(_ text: String, expression: String) throws -> Any {
-        let value = try parse(text)
+        let value = try parseValue(text)
         return try filter(value, expression: expression)
     }
 
-    private static func rejectTrailingCommas(_ text: String) throws {
-        var inString = false
-        var escaped = false
-        var lastSignificant: (Character, Int)?
-        var index = 0
-        for c in text {
-            if inString {
-                if escaped { escaped = false }
-                else if c == "\\" { escaped = true }
-                else if c == "\"" {
-                    inString = false
-                    // A closing quote is significant: the `]` after it must not read as following a comma.
-                    lastSignificant = (c, index)
-                }
-                index += c.utf8.count
-                continue
-            }
-            if c == "\"" {
-                inString = true
-                index += 1
-                continue
-            }
-            if c == "," {
-                lastSignificant = (c, index)
-            } else if !c.isWhitespace {
-                if (c == "}" || c == "]"), lastSignificant?.0 == "," {
-                    let p = lineColumn(text, byteOffset: index)
-                    throw JSONToolError(message: "Trailing comma", line: p.0, column: p.1)
-                }
-                lastSignificant = (c, index)
-            }
-            index += c.utf8.count
-        }
-    }
-
-    private static func lineColumn(_ text: String, byteOffset: Int) -> (Int, Int) {
-        let bytes = Array(text.utf8)
-        let offset = min(max(0, byteOffset), bytes.count)
-        let prefix = String(decoding: bytes.prefix(offset), as: UTF8.self)
-        let line = prefix.reduce(into: 1) { if $1 == "\n" { $0 += 1 } }
-        let last = prefix.lastIndex(of: "\n")
-        let segment = last.map { String(prefix[prefix.index(after: $0)...]) } ?? prefix
-        return (line, max(1, segment.count + 1))
-    }
-
-    /// Evaluates `this` + the user's expression in a JavaScriptCore sandbox, mirroring ZTools'
-    /// `evalJsInContext`. Returns a Swift value the UI can re-serialize; `// undefined` and
-    /// `// function` are returned as strings to match ZTools' sentinel output.
     static func filter(_ value: Any, expression: String) throws -> Any {
-        guard let context = JSContext() else { throw JSONToolError(message: "无法创建 JS 上下文", line: 1, column: 1) }
+        try filter(JSONDocumentValue.fromFoundationObject(value), expression: expression)
+    }
+
+    static func filter(_ value: JSONDocumentValue, expression: String) throws -> Any {
+        guard let context = JSContext() else {
+            throw JSONToolError(message: "Unable to create JavaScript context", line: 1, column: 1)
+        }
         var errorMessage: String?
         context.exceptionHandler = { _, exception in
             errorMessage = exception?.toString()
         }
-        let json = try serialize(value, options: [.fragmentsAllowed, .withoutEscapingSlashes])
-        let escapedJSON = String(decoding: try JSONSerialization.data(withJSONObject: [json]), as: UTF8.self)
+        let json = JSONSerializer.compact(value)
+        let escapedJSON = JSONSerializer.escapeString(json)
         let expr = expression.trimmingCharacters(in: .whitespacesAndNewlines)
         let escapedExpr = expr
             .replacingOccurrences(of: "\\", with: "\\\\")
@@ -301,8 +369,7 @@ enum JSONTool {
         if let errorMessage {
             throw JSONToolError(message: errorMessage, line: 1, column: 1)
         }
-        guard let result else { return "// undefined" }
-        if result.isUndefined { return "// undefined" }
+        guard let result, !result.isUndefined else { return "// undefined" }
         if let str = result.toString(), str == "[object Function]" { return "// function" }
         if let obj = result.toObject() {
             if let dict = obj as? [String: Any], dict.isEmpty, result.toString() == "undefined" {
@@ -321,25 +388,27 @@ enum JSONTool {
         while i < text.endIndex {
             let c = text[i]
             if c == "\"" {
-                let (strEnd, next) = readString(text, from: i)
+                let next = readStringEnd(text, from: i)
                 result.append(contentsOf: text[i..<next])
                 i = next
-                _ = strEnd
                 continue
             }
-            if c == "/" && text.index(after: i) < text.endIndex {
-                let next = text[text.index(after: i)]
+            if c == "/", let afterSlash = text.index(i, offsetBy: 1, limitedBy: text.endIndex),
+                afterSlash < text.endIndex
+            {
+                let next = text[afterSlash]
                 if next == "/" {
-                    let lineEnd = text[i...].firstIndex(of: "\n") ?? text.endIndex
-                    i = lineEnd
+                    i = text[afterSlash...].firstIndex(of: "\n") ?? text.endIndex
                     continue
                 }
                 if next == "*" {
-                    let close = text[i...].range(of: "*/")
-                    if let close {
-                        i = text.index(after: close.upperBound)
+                    let searchStart = text.index(after: afterSlash)
+                    if let close = text[searchStart...].range(of: "*/") {
+                        i = close.upperBound
                         continue
                     }
+                    i = text.endIndex
+                    continue
                 }
             }
             result.append(c)
@@ -348,7 +417,7 @@ enum JSONTool {
         return result
     }
 
-    private static func readString(_ text: String, from start: String.Index) -> (end: String.Index, next: String.Index) {
+    private static func readStringEnd(_ text: String, from start: String.Index) -> String.Index {
         var i = text.index(after: start)
         while i < text.endIndex {
             let c = text[i]
@@ -358,137 +427,18 @@ enum JSONTool {
                 continue
             }
             if c == "\"" {
-                return (i, text.index(after: i))
+                return text.index(after: i)
             }
             i = text.index(after: i)
         }
-        return (text.endIndex, text.endIndex)
+        return text.endIndex
     }
 
-    /// A parsed value as XML, mirroring ZTools' `jsonObjToXml` + `toXml`.
-    /// `@attr` keys become attributes, `#text` a text node, `#cdata` a CDATA section.
     static func toJSONXML(_ value: Any) -> String {
-        if let dict = value as? [String: Any] {
-            let keys = dict.keys.sorted()
-            if keys.count == 1, let only = keys.first, !(dict[only] is [Any]) {
-                return toXMLNode(key: only, value: dict[only]!)
-            }
-            return "<root>\(keys.map { toXMLNode(key: $0, value: dict[$0]!) }.joined())</root>"
-        }
-        if let array = value as? [Any] {
-            return "<root>\(array.map { toXMLNode(key: "element", value: $0) }.joined())</root>"
-        }
-        return "<root>\(xmlText(value))</root>"
+        JSONConverters.toXML(JSONDocumentValue.fromFoundationObject(value), pretty: false)
     }
 
-    private static func toXMLNode(key: String, value: Any) -> String {
-        if let array = value as? [Any] {
-            return array.map { toXMLNode(key: key, value: $0) }.joined()
-        }
-        if let dict = value as? [String: Any] {
-            var attrs = ""
-            var hasChildren = false
-            for k in dict.keys.sorted() where k.hasPrefix("@") {
-                let attrName = String(k.dropFirst()).replacingOccurrences(of: "/", with: "-")
-                attrs += " \(attrName)=\"\(xmlText(dict[k]!))\""
-            }
-            for k in dict.keys.sorted() where !k.hasPrefix("@") { hasChildren = true; _ = k }
-            if !hasChildren { return "<\(key)\(attrs)/>" }
-            var inner = ""
-            for k in dict.keys.sorted() {
-                if k == "#text" { inner += xmlText(dict[k]!) }
-                else if k == "#cdata" { inner += "<![CDATA[\(dict[k]!)]]>" }
-                else if !k.hasPrefix("@") { inner += toXMLNode(key: k, value: dict[k]!) }
-            }
-            return "<\(key)\(attrs)>\(inner)</\(key)>"
-        }
-        return "<\(key)>\(xmlText(value))</\(key)>"
-    }
-
-    private static func xmlText(_ value: Any) -> String {
-        if value is NSNull { return "" }
-        if let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() {
-            return number.boolValue ? "true" : "false"
-        }
-        return String(describing: value)
-    }
-
-    /// A parsed value as TypeScript interface declarations, mirroring ZTools' type inferrer:
-    /// each nested object becomes its own `interface`, arrays infer from their first element.
     static func toTypeScript(_ value: Any, name: String = "Root") -> String {
-        var names: [String] = []
-        let root = tsName(for: value, key: name, isRoot: true, names: &names)
-        return names.joined(separator: "\n\n")
-            + (names.isEmpty ? "type \(name) = \(tsScalar(value))" : "")
-            + (root != name && !names.isEmpty ? "" : "")
-    }
-
-    private static func tsName(for value: Any, key: String, isRoot: Bool, names: inout [String]) -> String {
-        if let dict = value as? [String: Any] {
-            let ifaceName = tsUniqueName(key, names: names)
-            names.append(tsInterface(name: ifaceName, dict: dict, names: &names))
-            return ifaceName
-        }
-        if let array = value as? [Any], !array.isEmpty {
-            let elemKey = isRoot ? "\(key)Item" : tsSingular(key)
-            let elemType = tsName(for: array[0], key: elemKey, isRoot: false, names: &names)
-            return "\(elemType.contains(" ") ? "(\(elemType))" : elemType)[]"
-        }
-        if let array = value as? [Any], array.isEmpty {
-            return "unknown[]"
-        }
-        return tsScalar(value)
-    }
-
-    private static func tsInterface(name: String, dict: [String: Any], names: inout [String]) -> String {
-        var lines = ["interface \(name) {"]
-        for k in dict.keys.sorted() {
-            let v = dict[k]!
-            let fieldName = tsFieldName(k)
-            let type = tsName(for: v, key: k, isRoot: false, names: &names)
-            let isOptional = v is NSNull
-            lines.append("  \(fieldName)\(isOptional ? "?" : ""): \(isOptional && type == "null" ? "any" : type);")
-        }
-        lines.append("}")
-        return lines.joined(separator: "\n")
-    }
-
-    private static func tsUniqueName(_ key: String, names: [String]) -> String {
-        var base = tsPascalCase(key)
-        if base.isEmpty { base = "Root" }
-        if !names.contains(base) { return base }
-        var i = 2
-        while names.contains("\(base)\(i)") { i += 1 }
-        return "\(base)\(i)"
-    }
-
-    private static func tsPascalCase(_ key: String) -> String {
-        key.split(separator: " ").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined()
-            .filter { $0.isLetter || $0.isNumber }
-    }
-
-    private static func tsSingular(_ key: String) -> String {
-        if key.hasSuffix("s") && !key.hasSuffix("ss") { return String(key.dropLast()) }
-        return key
-    }
-
-    private static func tsFieldName(_ key: String) -> String {
-        if key.isEmpty { return "''" }
-        if key.first?.isLetter == true || key.first == "_" {
-            if key.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" }) { return key }
-        }
-        return "'\(key)'"
-    }
-
-    private static func tsScalar(_ value: Any) -> String {
-        if value is NSNull { return "null" }
-        if let n = value as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() { return "boolean" }
-        if value is NSNumber { return "number" }
-        if value is String { return "string" }
-        return "unknown"
-    }
-
-    private static func serialize(_ value: Any, options: JSONSerialization.WritingOptions) throws -> String {
-        String(decoding: try JSONSerialization.data(withJSONObject: value, options: options), as: UTF8.self)
+        JSONConverters.toTypeScript(JSONDocumentValue.fromFoundationObject(value), rootName: name)
     }
 }

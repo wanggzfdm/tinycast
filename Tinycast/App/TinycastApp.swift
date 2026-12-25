@@ -27,6 +27,12 @@ struct TinycastApp: App {
         } label: {
             CalendarMenuBarLabel(appName: appName)
         }
+
+        MenuBarExtra(isInserted: timerMenuBarInsertion) {
+            TimerMenuBarMenu()
+        } label: {
+            TimerMenuBarLabel()
+        }
     }
 
     /// Read in `body` for Observation; SwiftUI echoes the binding back, so only a change writes.
@@ -56,6 +62,18 @@ struct TinycastApp: App {
                     guard !isCalendarMenuBarHiddenWhenEmpty, settings.calendarMenuBarDisplay != .disabled
                     else { return }
                     settings.calendarMenuBarDisplay = .disabled
+                }
+            })
+    }
+
+    private var timerMenuBarInsertion: Binding<Bool> {
+        let coordinator = AppCore.shared.timerCoordinator
+        let isInserted = coordinator.active != nil
+        return Binding(
+            get: { isInserted },
+            set: { inserted in
+                if !inserted, coordinator.active != nil {
+                    coordinator.cancel()
                 }
             })
     }

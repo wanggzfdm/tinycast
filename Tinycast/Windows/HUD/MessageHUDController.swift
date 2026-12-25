@@ -23,16 +23,29 @@ final class MessageHUDController {
             MessageHUDView(message: message, accessory: .tone(tone)).environment(\.metrics, metrics))
     }
 
-    /// A translation result with its source text; tapping it opens Big Bang for word picking.
+    /// A translation result with its source text; hovering pauses dismissal and actions open Big Bang.
     func showTranslation(
         source: String, translation: String, phonetics: PhoneticsStore, speech: SpeechSpeaker,
         onOpen: @escaping () -> Void
     ) {
         presenter.show(
             TranslationHUDView(
-                source: source, translation: translation,
-                phonetics: phonetics, speech: speech, onOpen: onOpen),
+                source: source,
+                translation: translation,
+                phonetics: phonetics,
+                speech: speech,
+                onOpen: { [weak presenter] in
+                    presenter?.dismiss()
+                    onOpen()
+                },
+                onHoverChanged: { [weak presenter] hovered in
+                    presenter?.setHovered(hovered)
+                },
+                onDismiss: { [weak presenter] in
+                    presenter?.dismiss()
+                }),
             dwells: true,
+            dwell: Theme.Duration.translationHUD,
             interactive: true)
     }
 
@@ -43,6 +56,36 @@ final class MessageHUDController {
                 .environment(\.metrics, metrics),
             dwells: false,
             interactive: onCancel != nil)
+    }
+
+    func showTimerDone(
+        item: CountdownItem,
+        onStartBreak: (() -> Void)?,
+        onExtend: @escaping () -> Void,
+        onRestart: @escaping () -> Void
+    ) {
+        presenter.show(
+            TimerDoneHUDView(
+                item: item,
+                onStartBreak: onStartBreak.map { action in
+                    { [weak presenter] in
+                        presenter?.dismiss()
+                        action()
+                    }
+                },
+                onExtend: { [weak presenter] in
+                    presenter?.dismiss()
+                    onExtend()
+                },
+                onRestart: { [weak presenter] in
+                    presenter?.dismiss()
+                    onRestart()
+                },
+                onDismiss: { [weak presenter] in
+                    presenter?.dismiss()
+                }),
+            dwells: false,
+            interactive: true)
     }
 
     func dismiss() {

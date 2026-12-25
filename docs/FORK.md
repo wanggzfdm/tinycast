@@ -23,15 +23,24 @@ files (upstream rewrites rows; the grid and content rows below must be re-applie
    (`Tinycast.app` / `com.tinycast.app` at every configuration) and the check-for-updates
    command, settings and `UpdateCoordinator` wiring are deleted. Never restore either: builds
    install straight into `/Applications` (see `docs/development.md`), and updates come from git.
-2. **JSON tool** — `Features/JSON/` (model, screen, coordinator, tests) plus its seams:
-   `PaletteMode.jsonTool`, `PaletteState.jsonToolText`, `LauncherCoordinator` navigation,
-   `CommandID.jsonFormatter`, a `RootPaletteView` screen case, and wide-panel sizing in
-   `PaletteWindowController.positionPanel`. Evaluates JS expressions via JavaScriptCore.
+2. **JSON tool** — `Features/JSON/` (strict RFC 8259 `JSONParser`/`JSONSerializer` preserving
+   key order & 64-bit integer precision, `JSONRepair`, smart paste `JSONImport` for escaped
+   JSON/URL params/XML/YAML/relaxed JSON, `JSONConverters` for TypeScript/Swift Codable/YAML/XML/
+   URL Query, `JSONValueTreeNode` with JSONPath copy, `JSONDocumentStats`, upgraded
+   `JSONSyntaxEditor` with safe folding/auto-indent/bracket matching/word wrap, `JSONTreeView`,
+   collapsible Find bar, JS filter via JavaScriptCore, Open/Save files, and window-scoped
+   shortcuts) plus its seams: `PaletteMode.jsonTool`, `PaletteState.jsonToolText`,
+   `LauncherCoordinator` navigation, `CommandID.jsonFormatter`, a `RootPaletteView` screen case,
+   and wide-panel sizing in `PaletteWindowController.positionPanel`.
 3. **Paste chip + content matching** — `PasteToChipInterceptor` and `PastedTextChip` in
    `RootPaletteView`, `PaletteState.pastedText`, `ClipboardAutofillPolicy` (5-minute
-   freshness), and `CommandCatalog.contentMatches` (path → Finder/Terminal rows, JSON →
-   formatter, plus the clipboard-file row). `LauncherScreen` inserts these rows after the
-   favorites slice and passes `pastedText` as the activation query.
+   freshness), and `CommandCatalog.contentMatches` (path → Finder/terminal/editor rows, JSON →
+   formatter, timer/Pomodoro drafts, translate, Big Bang, reminder, plus the clipboard-file row).
+   `PathOpenTarget` auto-detects terminals (Ghostty, iTerm2, Warp, WezTerm, Kitty, Terminal at
+   `/System/Applications/Utilities/Terminal.app`) with properly escaped AppleScript and
+   installed editors (Cursor, VS Code, Antigravity, Zed, Windsurf, Trae, Sublime Text,
+   IntelliJ IDEA, OpenIDEA, Xcode, Typora) filtered by folder/extension. `LauncherScreen`
+   inserts these rows after the favorites slice and passes `pastedText` as the activation query.
 4. **Results grid** — `LauncherList` collapses runs of app/favorite rows into
    `AppGridBlock`/`AppTile`; `LauncherScreen.move(_:axis:from:)` navigates the grid by
    section. Upstream renders vertical rows and has no grid navigation — expect this hunk to
@@ -57,5 +66,21 @@ files (upstream rewrites rows; the grid and content rows below must be re-applie
    launcher before the page or editor swallows the key. The coordinator also carries an
    unused standalone-window path (`show(url:)`) for a later surface.
 9. **Deep-link consent** — `DeepLinkConsentPolicy` classes the fork's own commands
-   (`.jsonFormatter`, `.openInTerminal`, `.revealInFinder`, `.webCalendar`) and never
-   references the deleted `.checkForUpdates`.
+   (`.jsonFormatter`, `.openInTerminal`, `.revealInFinder`, `.openInEditor`, `.webCalendar`,
+   `.createFile`, `.createFolder`, `.createReminder`, `.bigBang`, `.startTimer`,
+   `.startPomodoro`) and never references the deleted `.checkForUpdates`.
+10. **Clipboard horizontal cards** — `ClipboardCardsView` / `ClipboardCard` render a horizontal
+    card strip with Retina out-of-process thumbnails (`ClipboardTextWorker.executable`), source
+    app icons, `⌘1`–`⌘9` pinned slot badges, off-main image/file metadata (dimensions, byte size,
+    parent folder), and hover quick actions (Copy, Pin/Unpin, OCR Extract Text).
+11. **BigBang & Translation HUD** — `Features/BigBang/` and `TranslationHUDView` add
+    hover-to-pause HUD dwell (`HUDPresenter.setHovered`), Light-mode `Theme.Colors` tokens,
+    source/translation speech, header Split/Copy/Dismiss buttons, in-place re-seeding on
+    `BigBangCoordinator.source`, task-cancelled/generation-guarded translation, double-click
+    single-word translation, keyboard shortcuts (`⌘↵`, `⌘A`, `⌘C`, `Esc`), and quick actions
+    (Copy Selected, Search Web, Add Reminder via shared `AppCore.addReminder`, Ask Quick AI).
+12. **Lightweight timer & Pomodoro** — `Features/Timer/` (`CountdownDraft`, `CountdownSession`,
+    `TimerCoordinator`, `TimerMenuBarItem`) plus `TimerDoneHUDView` parses durations (`25m 喝水`,
+    `1h30m`, `1小时30分`, `timer 15:30`, `15:30 开会`, `pomodoro`, `番茄 休息`) while rejecting
+    Calculator conversions and bare clock times, shows a dynamic `MenuBarExtra` countdown only
+    while active, and pops an interactive completion HUD (`5m Break`, `+5m`, `Restart`, `Done`).

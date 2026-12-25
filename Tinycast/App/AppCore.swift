@@ -221,6 +221,7 @@ final class AppCore {
     @ObservationIgnored private(set) lazy var bigBangCoordinator = BigBangCoordinator(core: self)
     @ObservationIgnored private(set) lazy var webToolCoordinator = WebToolCoordinator(core: self)
     @ObservationIgnored private(set) lazy var fileCreationCoordinator = FileCreationCoordinator(core: self)
+    @ObservationIgnored private(set) lazy var timerCoordinator = TimerCoordinator(core: self)
     @ObservationIgnored private(set) lazy var dictionaryCoordinator = DictionaryCoordinator(
         paletteCoordinator: paletteCoordinator)
     @ObservationIgnored private(set) lazy var updateCoordinator = UpdateCoordinator(
@@ -1014,6 +1015,19 @@ final class AppCore {
             onOpen: { [weak self] in self?.bigBangCoordinator.open(text: source) })
     }
 
+    func showTimerDone(item: CountdownItem) {
+        messageHUD.showTimerDone(
+            item: item,
+            onStartBreak: item.kind == .pomodoro
+                ? { [weak self] in self?.timerCoordinator.startBreak() } : nil,
+            onExtend: { [weak self] in
+                self?.timerCoordinator.extend(minutes: 5, fallbackTitle: item.title)
+            },
+            onRestart: { [weak self] in
+                self?.timerCoordinator.restart(item: item)
+            })
+    }
+
     func hideProgress() {
         messageHUD.dismiss()
     }
@@ -1034,5 +1048,29 @@ final class AppCore {
 
     func requestFileCreationName(kind: FileCreator.Kind, folder: URL) async -> String? {
         await dialogs.fileCreationName(kind: kind, folder: folder)
+    }
+
+    func addReminder(text: String) {
+        let draft = ReminderDraft.parse(text, now: Date())
+        Task {
+            reminderStore.refreshAccess()
+            if reminderStore.access != .granted {
+                guard await reminderStore.requestAccess() else {
+                    showMessage(String(localized: "Reminders access denied"), tone: .neutral)
+                    return
+                }
+            }
+            if reminderStore.addReminder(title: draft.title, due: draft.due) {
+                let message = draft.due.map { due in
+                    String(
+                        localized:
+                            "Reminder added (\(due.formatted(date: .abbreviated, time: .shortened)))"
+                    )
+                } ?? String(localized: "Reminder added")
+                showMessage(message)
+            } else {
+                showMessage(String(localized: "Couldn't add reminder"), tone: .neutral)
+            }
+        }
     }
 }

@@ -12,8 +12,11 @@ enum CommandCatalog {
         owner.ownedCommands.map { makeEntry($0) }
     }
 
+    private static let openInEditorPrefix = "command:open-in-editor:"
+
     static func command(for entry: AppEntry) -> CommandID? {
-        CommandID(rawValue: entry.id)
+        if entry.id.hasPrefix(openInEditorPrefix) { return .openInEditor }
+        return CommandID(rawValue: entry.id)
     }
 
     /// From the catalog, not `AppIndex`: a disabled feature's command is absent from the index.
@@ -43,7 +46,7 @@ enum CommandCatalog {
                 matches.append(terminal)
             }
             if let finder = revealInFinder(for: path) { matches.append(finder) }
-            if let code = openInVisualStudioCode(for: path) { matches.append(code) }
+            matches.append(contentsOf: openInEditors(for: path, isDirectory: isDirectory.boolValue))
             // Clipboard text is an explicit one-shot input, so even a path translates;
             // a typed path stays path-only, or every keystroke prefix would add noise.
             if pasted, let translate = translateRow(for: query, allowingPath: true) {
@@ -52,14 +55,11 @@ enum CommandCatalog {
             return matches
         }
         if let json = jsonFormatter(for: query) { return [json] }
+        if let timer = timerRow(for: query) { matches.append(timer) }
         if let translate = translateRow(for: query) { matches.append(translate) }
         if let bigBang = bigBangRow(for: query) { matches.append(bigBang) }
         if let reminder = reminder(for: query) { matches.append(reminder) }
         return matches
-    }
-
-    static var hasVisualStudioCode: Bool {
-        FileManager.default.fileExists(atPath: "/Applications/Visual Studio Code.app")
     }
 
     private static func expandedPath(_ query: String) -> String {
@@ -68,16 +68,59 @@ enum CommandCatalog {
     }
 
     private static func openInTerminal(for path: String) -> AppEntry? {
-        makeEntry(.openInTerminal, url: URL(fileURLWithPath: path), subtitle: path)
+        guard let terminal = PathOpenTarget.preferredTerminal() else { return nil }
+        let title = String(localized: "Open in \(terminal.name)")
+        return AppEntry(
+            id: CommandID.openInTerminal.rawValue,
+            name: title,
+            url: URL(fileURLWithPath: path),
+            bundleID: nil,
+            kind: .command,
+            subtitle: path,
+            alternateTitles: [CommandID.openInTerminal.englishName, "Open in \(terminal.name)"],
+            iconOverride: .bundle(path: terminal.appPath))
     }
 
     private static func revealInFinder(for path: String) -> AppEntry? {
         makeEntry(.revealInFinder, url: URL(fileURLWithPath: path), subtitle: path)
     }
 
-    private static func openInVisualStudioCode(for path: String) -> AppEntry? {
-        guard hasVisualStudioCode else { return nil }
-        return makeEntry(.openInVisualStudioCode, url: URL(fileURLWithPath: path), subtitle: path)
+    private static func openInEditors(for path: String, isDirectory: Bool) -> [AppEntry] {
+        PathOpenTarget.installedEditors(forPath: path, isDirectory: isDirectory).map { editor in
+            let title = String(localized: "Open in \(editor.name)")
+            return AppEntry(
+                id: openInEditorPrefix + editor.id,
+                name: title,
+                url: editorURL(path: path, appPath: editor.appPath),
+                bundleID: nil,
+                kind: .command,
+                subtitle: path,
+                alternateTitles: ["Open in \(editor.name)", editor.name],
+                iconOverride: .bundle(path: editor.appPath))
+        }
+    }
+
+    static func editorTarget(from entry: AppEntry) -> (targetURL: URL, appURL: URL)? {
+        guard command(for: entry) == .openInEditor,
+            let components = URLComponents(url: entry.url, resolvingAgainstBaseURL: false),
+            let items = components.queryItems,
+            let encodedPath = items.first(where: { $0.name == "path" })?.value,
+            let encodedApp = items.first(where: { $0.name == "app" })?.value,
+            let pathData = Data(base64Encoded: encodedPath),
+            let appData = Data(base64Encoded: encodedApp),
+            let path = String(bytes: pathData, encoding: .utf8), !path.isEmpty,
+            let appPath = String(bytes: appData, encoding: .utf8), !appPath.isEmpty
+        else { return nil }
+        return (URL(fileURLWithPath: path), URL(fileURLWithPath: appPath))
+    }
+
+    private static func editorURL(path: String, appPath: String) -> URL {
+        var components = URLComponents(string: "tinycast://command/open-in-editor")!
+        components.queryItems = [
+            URLQueryItem(name: "path", value: Data(path.utf8).base64EncodedString()),
+            URLQueryItem(name: "app", value: Data(appPath.utf8).base64EncodedString()),
+        ]
+        return components.url!
     }
 
     private static func jsonFormatter(for query: String) -> AppEntry? {
@@ -157,6 +200,67 @@ enum CommandCatalog {
         return title
     }
 
+    static func timerRow(for query: String, now: Date = Date()) -> AppEntry? {
+        guard let draft = CountdownDraft.parse(query, now: now) else { return nil }
+        let formatted = CountdownItem.formatRemaining(draft.duration)
+        let title: String
+        let defaultSubtitle: String
+        switch draft.kind {
+        case .countdown:
+            title = String(localized: "Start Timer \(formatted)")
+            defaultSubtitle = String(localized: "Countdown")
+        case .pomodoro:
+            title = String(localized: "Start Pomodoro \(formatted)")
+            defaultSubtitle = String(localized: "Pomodoro")
+        case .pomodoroBreak:
+            title = String(localized: "Start Break \(formatted)")
+            defaultSubtitle = String(localized: "Break")
+        }
+        return AppEntry(
+            id: CommandID.startTimer.rawValue,
+            name: title,
+            url: timerURL(draft: draft),
+            bundleID: nil,
+            kind: .command,
+            subtitle: draft.title ?? defaultSubtitle,
+            alternateTitles: [CommandID.startTimer.englishName],
+            iconOverride: appIcons[.startTimer])
+    }
+
+    static func timerDraft(from entry: AppEntry) -> CountdownDraft? {
+        guard CommandID(rawValue: entry.id) == .startTimer,
+            let components = URLComponents(url: entry.url, resolvingAgainstBaseURL: false),
+            let items = components.queryItems,
+            let rawDuration = items.first(where: { $0.name == "duration" })?.value,
+            let duration = Double(rawDuration), duration >= 1,
+            let rawKind = items.first(where: { $0.name == "kind" })?.value,
+            let kind = CountdownDraft.Kind(rawValue: rawKind)
+        else { return nil }
+        let title: String?
+        if let encoded = items.first(where: { $0.name == "title" })?.value,
+            let data = Data(base64Encoded: encoded),
+            let decoded = String(bytes: data, encoding: .utf8), !decoded.isEmpty
+        {
+            title = decoded
+        } else {
+            title = nil
+        }
+        return CountdownDraft(duration: duration, title: title, kind: kind)
+    }
+
+    private static func timerURL(draft: CountdownDraft) -> URL {
+        var components = URLComponents(string: "tinycast://command/start-timer")!
+        var items = [
+            URLQueryItem(name: "duration", value: String(Int(draft.duration.rounded()))),
+            URLQueryItem(name: "kind", value: draft.kind.rawValue),
+        ]
+        if let title = draft.title, !title.isEmpty {
+            items.append(URLQueryItem(name: "title", value: Data(title.utf8).base64EncodedString()))
+        }
+        components.queryItems = items
+        return components.url!
+    }
+
     private static func reminderURL(title: String) -> URL {
         var components = URLComponents(string: "tinycast://command/create-reminder")!
         components.queryItems = [URLQueryItem(name: "text", value: Data(title.utf8).base64EncodedString())]
@@ -191,14 +295,14 @@ enum CommandCatalog {
     /// Commands that act through a fixed system app draw that app's real icon, not a glyph.
     private static let appIcons: [CommandID: EntryIcon] = [
         .revealInFinder: .bundle(path: "/System/Library/CoreServices/Finder.app"),
-        .openInTerminal: .bundle(path: "/System/Applications/Utilities/Terminal.app"),
-        .openInVisualStudioCode: .bundle(path: "/Applications/Visual Studio Code.app"),
         // Stock-calendar red, so the web calendar reads as 日历 at tile size.
         .webCalendar: .tintedSymbol(name: "calendar", tint: .calendarRed),
         // The real Reminders app icon, so 添加提醒 reads as 提醒事项 at tile size.
         .createReminder: .bundle(path: "/System/Applications/Reminders.app"),
         .translate: .tintedSymbol(name: "translate", tint: .translateBlue),
         .bigBang: .tintedSymbol(name: "atom", tint: .bigBangPurple),
+        .startTimer: .tintedSymbol(name: "timer", tint: .timerOrange),
+        .startPomodoro: .tintedSymbol(name: "timer", tint: .timerOrange),
     ]
 
     nonisolated static func makeEntry(

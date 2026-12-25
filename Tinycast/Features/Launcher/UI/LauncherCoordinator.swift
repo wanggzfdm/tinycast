@@ -91,9 +91,9 @@ final class LauncherCoordinator {
                 AppLauncher.showInFinder(app.url)
                 return
             }
-            if id == .openInVisualStudioCode {
+            if id == .openInEditor, let target = CommandCatalog.editorTarget(from: app) {
                 paletteCoordinator.hidePalette(restoreFocus: false)
-                AppLauncher.openInVisualStudioCode(app.url)
+                AppLauncher.open(target.targetURL, withApplicationAt: target.appURL)
                 return
             }
             if id == .jsonFormatter {
@@ -105,6 +105,11 @@ final class LauncherCoordinator {
             }
             if id == .createReminder {
                 addReminder(from: app)
+                return
+            }
+            if id == .startTimer, let draft = CommandCatalog.timerDraft(from: app) {
+                paletteCoordinator.hidePalette(restoreFocus: false)
+                core.timerCoordinator.start(draft)
                 return
             }
             if id == .translate, CommandCatalog.translateText(from: app) != nil {
@@ -236,7 +241,7 @@ final class LauncherCoordinator {
         case .define:
             core.dictionaryCoordinator.show()
         case .openInBrowser, .runShellCommand, .openInTerminal, .revealInFinder,
-            .openInVisualStudioCode:
+            .openInEditor:
             break  // Query-driven: each runs where the typed text is, never through this funnel.
         case .jsonFormatter:
             core.palette.jsonToolText = ""
@@ -328,6 +333,13 @@ final class LauncherCoordinator {
         case .createReminder:
             // Only a content row carries text; the generic command needs typed text first.
             core.showMessage(String(localized: "输入提醒内容后选择「添加提醒」"), tone: .neutral)
+        case .startPomodoro:
+            dismissPalette()
+            core.timerCoordinator.startPomodoro()
+        case .startTimer:
+            core.showMessage(
+                String(localized: "Type a duration like 25m or 15:30 to start a timer"),
+                tone: .neutral)
         }
     }
 
@@ -412,30 +424,11 @@ final class LauncherCoordinator {
         }
     }
 
-    /// A content row owns its text, so the reminder is written and the palette steps aside.
-    /// Time phrases parse first: "明天 9 点开会" writes a scheduled reminder titled 开会.
+    /// Time phrases parse first so "明天 9 点开会" writes a scheduled reminder titled 开会.
     private func addReminder(from app: AppEntry) {
         guard let text = CommandCatalog.reminderTitle(from: app) else { return }
-        let draft = ReminderDraft.parse(text, now: Date())
         paletteCoordinator.hidePalette(restoreFocus: false)
-        Task {
-            let store = core.reminderStore
-            store.refreshAccess()
-            if store.access != .granted {
-                guard await store.requestAccess() else {
-                    core.showMessage(String(localized: "提醒事项权限被拒绝"), tone: .neutral)
-                    return
-                }
-            }
-            if store.addReminder(title: draft.title, due: draft.due) {
-                let message = draft.due.map { due in
-                    String(localized: "已添加提醒（\(due.formatted(date: .abbreviated, time: .shortened))）")
-                } ?? String(localized: "已添加提醒")
-                core.showMessage(message)
-            } else {
-                core.showMessage(String(localized: "无法添加提醒"), tone: .neutral)
-            }
-        }
+        core.addReminder(text: text)
     }
 
     /// Focus is never handed back: the relaunch takes it, or the app that refused has it.

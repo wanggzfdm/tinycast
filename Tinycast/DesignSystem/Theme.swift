@@ -306,6 +306,8 @@ enum Theme {
     enum Duration {
         /// How long each HUD stays up; a sentence needs longer than a level does.
         static let messageHUD: TimeInterval = 2.4
+        static let translationHUD: TimeInterval = 5.0
+        static let hoverResumeHUD: TimeInterval = 1.2
         static let volumeHUD: TimeInterval = 1.6
         /// How a borderless surface arrives and leaves; the exit is shorter, so it feels quick.
         static let enter: TimeInterval = 0.18

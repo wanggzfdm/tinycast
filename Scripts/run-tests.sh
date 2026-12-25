@@ -143,6 +143,7 @@ run app-installation-test  $L/SearchRelevance.swift $L/ScriptRomanization.swift 
                            $L/LauncherRankingStore.swift $L/LauncherSuggestions.swift $L/SearchScopes.swift \
                            Tinycast/Features/Launcher/Service/AppIndex.swift \
                            Tinycast/Features/Launcher/Service/AppLauncher.swift \
+                           $L/PathOpenTarget.swift \
                            Tinycast/Features/Launcher/Service/RunningAppsMonitor.swift \
                            Tinycast/Features/Launcher/Service/FavoritesStore.swift \
                            $FS/Model/FileSearchResult.swift \
@@ -158,7 +159,10 @@ run launcher-file-test     $L/LauncherFileFormat.swift \
                            Tinycast/Features/Settings/Model/SettingsFileJSON.swift
 run launcher-settings-file-test \
                            $L/LauncherFileFormat.swift $L/CommandID.swift $L/CommandCatalog.swift \
-                           Tinycast/Features/JSON/Model/JSONTool.swift \
+                           $L/PathOpenTarget.swift \
+                           Tinycast/Features/Timer/Model/CountdownDraft.swift \
+                           Tinycast/Features/Timer/Model/CountdownSession.swift \
+                           Tinycast/Features/JSON/Model/*.swift \
                            Tinycast/Features/Launcher/Service/LauncherSettingsFile.swift \
                            Tinycast/Features/Launcher/Service/AliasStore.swift \
                            Tinycast/Features/Launcher/Service/VisibilityStore.swift \
@@ -183,6 +187,9 @@ run launcher-settings-file-test \
                            Tinycast/Platform/LocalizedResource.swift
 run apple-shortcut-test    Tinycast/Features/AppleShortcuts/Model/*.swift
 run bigbang-test           Tinycast/Features/BigBang/Model/BigBang.swift
+run path-open-target-test  $L/PathOpenTarget.swift
+run timer-test             Tinycast/Features/Timer/Model/CountdownDraft.swift \
+                           Tinycast/Features/Timer/Model/CountdownSession.swift
 run text-translator-test   Tinycast/Features/QuickActions/Service/TextTranslator.swift
 run phonetics-test         Tinycast/Features/QuickActions/Model/Phonetics.swift \
                            Tinycast/Features/QuickActions/Service/TextTranslator.swift
@@ -251,7 +258,9 @@ run reminder-content-test  \
                            Tinycast/Features/FileSearch/Model/FileSearchScope.swift \
                            Tinycast/Features/Dictation/Model/DictationLanguage.swift \
                            Tinycast/Features/Launcher/Model/*.swift \
-                           Tinycast/Features/JSON/Model/JSONTool.swift \
+                           Tinycast/Features/Timer/Model/CountdownDraft.swift \
+                           Tinycast/Features/Timer/Model/CountdownSession.swift \
+                           Tinycast/Features/JSON/Model/*.swift \
                            Tinycast/Platform/LocalizedResource.swift \
                            Tinycast/Platform/Memo.swift Tinycast/Platform/AppDisplayName.swift \
                            Tinycast/Platform/BundleLocalization.swift \
@@ -263,8 +272,7 @@ run reminder-content-test  \
                            Tinycast/Platform/NotificationToken.swift
 run calc-test              Tinycast/Features/Calculator/Model/*.swift
 run index calc-performance Tinycast/Features/Calculator/Model/*.swift
-run json-tool-test         Tinycast/Features/JSON/Model/JSONTool.swift \
-                           Tinycast/Features/JSON/Model/JSONKeySearch.swift
+run json-tool-test         Tinycast/Features/JSON/Model/*.swift
 run json-tool-paste-test   Tinycast/Palette/PaletteState.swift \
                            Tinycast/Palette/PaletteMode.swift \
                            Tinycast/Palette/HoverArming.swift \
@@ -280,7 +288,7 @@ run json-tool-paste-test   Tinycast/Palette/PaletteState.swift \
                            Tinycast/Features/Quicklinks/Model/Quicklink.swift \
                            Tinycast/Features/Quicklinks/Model/QuicklinkDestination.swift \
                            Tinycast/Features/CustomCommands/Model/CustomCommand.swift \
-                           Tinycast/Features/JSON/Model/JSONTool.swift
+                           Tinycast/Features/JSON/Model/*.swift
 run calendar-test          Tinycast/Features/Calendar/Model/*.swift \
                            Tinycast/Features/Calendar/UI/EventEditorSession.swift
 run clipboard-test         Tinycast/Features/Clipboard/Model/ClipboardStore.swift \

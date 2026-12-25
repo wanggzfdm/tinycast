@@ -188,33 +188,51 @@ struct LauncherSettingsFileTest {
             bundleID: bundleID, kind: kind)
     }
 
-    /// The catalog's query-driven rows: a folder opens Terminal + Finder, a file only Finder.
+    /// The catalog's query-driven rows: a folder opens Terminal + Finder + installed editors.
     private static func testContentMatches() {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("launcher-catalog-\(UUID().uuidString)")
         let file = dir.appendingPathComponent("notes.txt")
-        try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        try! "hello".write(to: file, atomically: true, encoding: .utf8)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try "hello".write(to: file, atomically: true, encoding: .utf8)
+        } catch {
+            check("fixture directory creation succeeded", false)
+            return
+        }
         defer { try? FileManager.default.removeItem(at: dir) }
 
+        let terminal = PathOpenTarget.preferredTerminal()
+        let folderEditors = PathOpenTarget.installedEditors(forPath: dir.path, isDirectory: true)
         let folder = CommandCatalog.contentMatches(for: dir.path)
-        let expectedFolderRows = [CommandID.openInTerminal.rawValue, CommandID.revealInFinder.rawValue]
-            + (CommandCatalog.hasVisualStudioCode ? [CommandID.openInVisualStudioCode.rawValue] : [])
+        let expectedFolderRows = (terminal != nil ? [CommandID.openInTerminal.rawValue] : [])
+            + [CommandID.revealInFinder.rawValue]
+            + folderEditors.map { "command:open-in-editor:\($0.id)" }
         check("a folder earns terminal, finder, and installed-editor rows", folder.map(\.id) == expectedFolderRows)
+        if let terminal {
+            check(
+                "terminal row draws the detected terminal icon",
+                folder.first { $0.id == CommandID.openInTerminal.rawValue }?.iconOverride
+                    == .bundle(path: terminal.appPath))
+        }
         check(
-            "the rows draw the apps they act through",
-            folder.first { $0.id == CommandID.openInTerminal.rawValue }?.iconOverride
-                == .bundle(path: "/System/Applications/Utilities/Terminal.app")
-                && folder.first { $0.id == CommandID.revealInFinder.rawValue }?.iconOverride
-                    == .bundle(path: "/System/Library/CoreServices/Finder.app")
-                && (!CommandCatalog.hasVisualStudioCode
-                    || folder.first { $0.id == CommandID.openInVisualStudioCode.rawValue }?.iconOverride
-                        == .bundle(path: "/Applications/Visual Studio Code.app"))
-        )
+            "finder row draws Finder icon",
+            folder.first { $0.id == CommandID.revealInFinder.rawValue }?.iconOverride
+                == .bundle(path: "/System/Library/CoreServices/Finder.app"))
+        if let firstEditor = folderEditors.first,
+            let editorRow = folder.first(where: { $0.id == "command:open-in-editor:\(firstEditor.id)" })
+        {
+            check(
+                "editor row draws editor icon and round-trips target",
+                editorRow.iconOverride == .bundle(path: firstEditor.appPath)
+                    && CommandCatalog.editorTarget(from: editorRow)?.appURL.path == firstEditor.appPath
+                    && CommandCatalog.editorTarget(from: editorRow)?.targetURL.path == dir.path)
+        }
+        let fileEditors = PathOpenTarget.installedEditors(forPath: file.path, isDirectory: false)
         let fileRows = CommandCatalog.contentMatches(for: file.path)
         let expectedFileRows = [CommandID.revealInFinder.rawValue]
-            + (CommandCatalog.hasVisualStudioCode ? [CommandID.openInVisualStudioCode.rawValue] : [])
-        check("a file earns finder and an installed editor", fileRows.map(\.id) == expectedFileRows)
+            + fileEditors.map { "command:open-in-editor:\($0.id)" }
+        check("a file earns finder and installed editors", fileRows.map(\.id) == expectedFileRows)
         check(
             "a tilde path expands before matching",
             CommandCatalog.contentMatches(for: "~").map(\.id) == expectedFolderRows)
@@ -227,7 +245,12 @@ struct LauncherSettingsFileTest {
     private static func testMissingPathHint() {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("launcher-catalog-\(UUID().uuidString)")
-        try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        } catch {
+            check("missing-path fixture creation succeeded", false)
+            return
+        }
         defer { try? FileManager.default.removeItem(at: dir) }
 
         check("an existing directory is not missing", !CommandCatalog.isMissingPath(dir.path))
@@ -284,6 +307,7 @@ struct SymbolTint: Hashable, Sendable {
     static let calendarRed = SymbolTint(key: "webCalendar", color: .systemRed)
     static let translateBlue = SymbolTint(key: "translate", color: .systemBlue)
     static let bigBangPurple = SymbolTint(key: "bigBang", color: .systemPurple)
+    static let timerOrange = SymbolTint(key: "timer", color: .systemOrange)
 }
 
 struct AppEntry: Sendable {

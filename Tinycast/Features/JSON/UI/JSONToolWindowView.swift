@@ -1,326 +1,987 @@
 import AppKit
-
 import SwiftUI
 
-/// The JSON tool, a 1:1 port of ZTools' json-editor plugin: a Monaco-style code editor with
-/// folding, a bottom bar carrying `this` + a JS filter input and eight tool buttons, a toast
-/// for copy confirmations, and system-following dark/light theming.
 struct JSONToolWindowView: View {
+    enum ViewMode: String, CaseIterable, Identifiable {
+        case code
+        case tree
+        case split
+        var id: String { rawValue }
+    }
+
     let coordinator: JSONToolCoordinator
     let initialText: String
+    let seedToken: UUID
+    let isDetached: Bool
 
-    static let initialSize = CGSize(width: 900, height: 680)
+    static let initialSize = CGSize(width: 960, height: 700)
 
     @State private var text = ""
-    @State private var error: String?
-    @State private var keyQuery = ""
-    @State private var keyMatches: [JSONTextMatch] = []
-    @State private var selectedKeyMatch = 0
+    @State private var viewMode: ViewMode = .code
+    @State private var options = JSONFormatOptions()
+    @State private var wordWrap = false
+
+    @State private var parsedValue: JSONDocumentValue?
+    @State private var parseError: JSONToolError?
+    @State private var stats = JSONDocumentStats.compute(text: "", value: nil)
+    @State private var canRepair = false
+    @State private var treeRoot: JSONValueTreeNode?
+
+    @State private var showFind = false
+    @State private var searchQuery = ""
+    @State private var caseSensitive = false
+    @State private var searchMatches: [JSONTextMatch] = []
+    @State private var selectedMatch = 0
+    @FocusState private var findFieldFocused: Bool
+
     @State private var filter = ""
     @State private var filterResult: String?
+    @State private var filterResultIsJSON = false
+    @State private var filterError: String?
+    @State private var exportFormat: JSONExportFormat?
+
     @State private var foldingCommand: JSONFoldingCommand?
+    @State private var scrollTarget: JSONScrollTarget?
+    @State private var cursorLine = 1
+    @State private var cursorColumn = 1
+
     @State private var toast: ToastState?
+    @State private var toastTask: Task<Void, Never>?
+    @State private var analysisTask: Task<Void, Never>?
     @State private var filterTask: Task<Void, Never>?
-    @State private var hasContent = false
+    @State private var hostWindow: NSWindow?
+    @State private var shortcutMonitor: Any?
 
     @Environment(\.colorScheme) private var colorScheme
 
-    private var isValidJSON: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && JSONTool.isValid(text) }
-    private var hasFilter: Bool { !filter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-    private var hasKeySearch: Bool { !keyQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var hasContent: Bool {
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+    private var hasFilter: Bool {
+        !filter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+    private var showsRightPane: Bool {
+        exportFormat != nil || hasFilter || viewMode == .split
+    }
 
     var body: some View {
         ZStack {
             Theme.Colors.cardFill
             VStack(spacing: 0) {
-                contentArea
-                if let error {
-                    errorBar(error)
+                toolbar
+                Divider().overlay(Theme.Colors.separator)
+                if showFind {
+                    findBar
+                    Divider().overlay(Theme.Colors.separator)
                 }
-                footer
+                mainContent
+                if hasContent, let error = parseError {
+                    errorBanner(error)
+                } else if let filterError {
+                    filterErrorBanner(filterError)
+                }
+                Divider().overlay(Theme.Colors.separator)
+                filterBar
+                Divider().overlay(Theme.Colors.separator)
+                statusBar
             }
         }
-        .overlay(alignment: .bottom) { if let toast { toastView(toast) } else { EmptyView() } }
-        .onAppear { seedText() }
-        .onChange(of: initialText) { _, _ in seedText() }
+        .background(JSONHostWindowFinder(window: $hostWindow))
+        .overlay(alignment: .bottom) {
+            if let toast { toastView(toast) }
+        }
+        .onAppear {
+            seedText()
+            if !isDetached {
+                coordinator.onPaletteEscape = { handleEscape() }
+            }
+            installShortcutMonitor()
+        }
+        .onChange(of: seedToken) { _, _ in
+            seedText(force: true)
+        }
         .onChange(of: text) { _, newValue in
-            // The coordinator mirrors the editor, so a detach to a window carries the content.
             coordinator.currentText = newValue
-            hasContent = !newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            scheduleAnalysis(for: newValue)
+            updateSearchMatches()
             if hasFilter { scheduleFilter() }
-            updateKeyMatches()
         }
-        .onChange(of: keyQuery) { _, _ in updateKeyMatches() }
-        .onDisappear { filterTask?.cancel() }
-    }
-
-    // MARK: Content
-
-    private var contentArea: some View {
-        HStack(spacing: 0) {
-            JSONSyntaxEditor(
-                text: $text, foldingCommand: foldingCommand, colorScheme: colorScheme,
-                keyMatches: keyMatches, selectedKeyMatch: selectedKeyMatch)
-                .frame(maxWidth: hasFilter ? .infinity : .infinity, maxHeight: .infinity)
-                .background(
-                    // A translucent dark plate under the text: glass alone lets the desktop
-                    // through, and code floating on a wallpaper is unreadable.
-                    (colorScheme == .dark ? Color.black : Color.white).opacity(0.45))
-                .onChange(of: foldingCommand) { _, _ in
-                    Task { @MainActor in foldingCommand = nil }
-                }
-            if hasKeySearch {
-                Divider()
-                JSONKeySearchResults(matches: keyMatches, selection: $selectedKeyMatch)
-                    .frame(width: 220)
-                    .frame(maxHeight: .infinity)            } else if hasFilter {
-                Divider()
-                JSONOutputEditor(text: filterResult ?? "", colorScheme: colorScheme)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onChange(of: options.sortKeys) { _, _ in
+            rebuildTree()
+        }
+        .onChange(of: searchQuery) { _, _ in updateSearchMatches() }
+        .onChange(of: caseSensitive) { _, _ in updateSearchMatches() }
+        .onChange(of: filter) { _, _ in
+            if hasFilter {
+                scheduleFilter()
+            } else {
+                filterTask?.cancel()
+                filterResult = nil
+                filterError = nil
+                filterResultIsJSON = false
             }
         }
-        .overlay {
-            if !hasContent {
-                Text("URL Params、XML、YAML 粘贴自动转为 JSON")
-                    .font(.system(size: 14, weight: .light))
-                    .foregroundStyle(colorScheme == .dark ? Color(white: 0.6) : Color(white: 0.4))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .padding(.leading, 60)
-                    .padding(.top, 24)
-                    .allowsHitTesting(false)
-            }
+        .onChange(of: foldingCommand) { _, newValue in
+            guard newValue != nil else { return }
+            Task { @MainActor in foldingCommand = nil }
+        }
+        .onDisappear {
+            analysisTask?.cancel()
+            filterTask?.cancel()
+            toastTask?.cancel()
+            if !isDetached { coordinator.onPaletteEscape = nil }
+            if let shortcutMonitor { NSEvent.removeMonitor(shortcutMonitor) }
+            shortcutMonitor = nil
         }
     }
 
-    private func errorBar(_ message: String) -> some View {
-        Text(message)
-            .font(.callout)
-            .foregroundStyle(Theme.Colors.destructive)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, Theme.Spacing.lg)
-            .padding(.vertical, 6)
-            .background(colorScheme == .dark ? Color(red: 0.2, green: 0.05, blue: 0.05) : Color(red: 1, green: 0.95, blue: 0.95))
+    // MARK: - Toolbar
+
+    private var toolbar: some View {
+        HStack(spacing: 8) {
+            Picker("", selection: $viewMode) {
+                Text("Code").tag(ViewMode.code)
+                Text("Tree").tag(ViewMode.tree)
+                Text("Split").tag(ViewMode.split)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 186)
+
+            Divider().frame(height: 18)
+
+            HStack(spacing: 4) {
+                JSONToolbarButton(symbol: "text.alignleft", label: "Format", enabled: parsedValue != nil) {
+                    formatDocument()
+                }
+                JSONToolbarButton(symbol: "arrow.up.and.down.text.horizontal", label: "Minify", enabled: parsedValue != nil) {
+                    minifyDocument()
+                }
+                JSONToolbarButton(
+                    symbol: "wrench.and.screwdriver",
+                    label: "Repair",
+                    enabled: canRepair,
+                    tinted: canRepair && parseError != nil
+                ) {
+                    repairDocument()
+                }
+                JSONToolbarButton(symbol: "quote.bubble", label: "Unescape", enabled: hasContent) {
+                    unescapeDocument()
+                }
+                convertMenu
+                if viewMode != .tree {
+                    foldMenu
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 4) {
+                JSONToolbarIconButton(symbol: "magnifyingglass", label: "Find", active: showFind) {
+                    toggleFind()
+                }
+                JSONToolbarIconButton(symbol: "doc.on.doc", label: "Copy", active: false) {
+                    copyDocument()
+                }
+                JSONToolbarIconButton(symbol: "doc.on.clipboard", label: "Paste", active: false) {
+                    pasteFromClipboard()
+                }
+                moreMenu
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(Theme.Colors.controlSurface.opacity(0.35))
     }
 
-    // MARK: Footer (38px, ZTools layout: this | filter input | 8 buttons)
-
-    private var footer: some View {
-        HStack(spacing: 0) {
-            Text("this")
-                .font(.system(size: 16))
-                .foregroundStyle(colorScheme == .dark ? Color(white: 0.6) : Color(white: 0.4))
-                .frame(width: 40, height: 38)
-                .userSelectDisabled()
-
-            HStack(spacing: 0) {
-                TextField("搜索", text: $keyQuery)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 14, design: .monospaced))
-                    .foregroundStyle(colorScheme == .dark ? Color(white: 0.95) : Color(white: 0.2))
-                    .frame(width: 150)
-                    .onSubmit { stepMatch(forward: !NSEvent.modifierFlags.contains(.shift)) }
-                Text(keyMatches.isEmpty && hasKeySearch ? "0" : "\(selectedKeyMatch + 1)/\(keyMatches.count)")
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 42)
-                Button { stepMatch(forward: false) } label: {
-                    Image(systemName: "chevron.up").font(.system(size: 11, weight: .semibold))
+    private var convertMenu: some View {
+        Menu {
+            ForEach(JSONExportFormat.allCases) { format in
+                Button(exportTitle(for: format)) {
+                    exportFormat = format
                 }
-                .buttonStyle(.plain)
-                .disabled(keyMatches.isEmpty)
-                .padding(.trailing, 2)
-                Button { stepMatch(forward: true) } label: {
-                    Image(systemName: "chevron.down").font(.system(size: 11, weight: .semibold))
-                }
-                .buttonStyle(.plain)
-                .disabled(keyMatches.isEmpty)
-                .padding(.trailing, 8)
-                Divider().frame(height: 20).padding(.trailing, 8)
-                TextField("JS 过滤；示例 \u{22}.key.subkey\u{22}、\u{22}[0][1]\u{22}、\u{22}.map(x=>x.val)\u{22}", text: $filter)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 14, design: .monospaced))
-                    .foregroundStyle(colorScheme == .dark ? Color(white: 0.95) : Color(white: 0.2))
-                    .onChange(of: filter) { _, _ in
-                        if hasFilter { scheduleFilter() } else {
-                            filterTask?.cancel()
-                            filterResult = nil
-                            error = nil
+                .disabled(parsedValue == nil)
+            }
+            Divider()
+            Button("Copy Minified") { copyMinified() }
+                .disabled(parsedValue == nil)
+            Button("Copy Escaped") { copyEscaped() }
+                .disabled(parsedValue == nil)
+        } label: {
+            Label("Convert", systemImage: "arrow.triangle.2.circlepath")
+                .font(.system(size: 11.5, weight: .medium))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Theme.Colors.controlSurface))
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .disabled(parsedValue == nil)
+    }
+
+    private var foldMenu: some View {
+        Menu {
+            Button("Collapse All") { foldingCommand = .collapseAll }
+            Button("Expand All") { foldingCommand = .expandAll }
+        } label: {
+            Image(systemName: "chevron.up.chevron.down")
+                .font(.system(size: 11, weight: .medium))
+                .frame(width: 24, height: 24)
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Theme.Colors.controlSurface))
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help(String(localized: "Fold or unfold containers"))
+    }
+
+    private var moreMenu: some View {
+        Menu {
+            Button("Open File…") { openFile() }
+            Button("Save As…") { saveFile() }
+                .disabled(!hasContent)
+            Divider()
+            Menu("Indent") {
+                ForEach(JSONFormatOptions.Indent.allCases) { choice in
+                    Button {
+                        options.indent = choice
+                    } label: {
+                        if options.indent == choice {
+                            Label(indentMenuTitle(choice), systemImage: "checkmark")
+                        } else {
+                            Text(indentMenuTitle(choice))
                         }
                     }
+                }
             }
-            .padding(.trailing, 8)
-
-            toolbarButtons
-        }
-        .frame(height: 38)
-        .padding(.trailing, 4)
-        .background(colorScheme == .dark ? Color(red: 0.19, green: 0.19, blue: 0.2) : Theme.Colors.cardFill)
-        .overlay(alignment: .top) {
-            Rectangle().fill(colorScheme == .dark ? Color(white: 0.13) : Color(white: 0.9)).frame(height: 1)
-        }
-    }
-
-    private var toolbarButtons: some View {
-        HStack(spacing: 2) {
-            toolButton("text.alignleft", "格式化", "⌥F", isValidJSON) { format() }
-            toolButton("chevron.up.chevron.down", "折叠", "⌥>", true) { foldingCommand = .collapseAll }
-            toolButton("chevron.down", "展开", "⌥⇧>", true) { foldingCommand = .expandAll }
-            toolButton("slash.circle", "去注释", nil, !text.isEmpty) { stripComments() }
-            divider
-            toolButton("arrow.up.and.down.text.horizontal", "压缩", "⌥C", isValidJSON) { copyCompressed() }
-            toolButton("quote.bubble", "转义", "⌥\\", isValidJSON) { copyEscaped() }
-            toolButton("chevron.left.forwardslash.chevron.right", "转XML", nil, isValidJSON) { convertXML() }
-            toolButton("textformat", "转TS", nil, isValidJSON) { convertTS() }
-        }
-    }
-
-    private func toolButton(_ icon: String, _ label: String, _ shortcut: String?, _ enabled: Bool, action: @escaping () -> Void) -> some View {
-        let helpText = shortcut != nil ? "\(label)「\(shortcut!)」" : label
-        return Button(action: action) {
-            VStack(spacing: 1) {
-                Image(systemName: icon)
-                    .font(.system(size: 14))
-                Text(label)
-                    .font(.system(size: 9))
+            Toggle("Sort Keys", isOn: $options.sortKeys)
+            Toggle("Word Wrap", isOn: $wordWrap)
+            Divider()
+            Button("Sample JSON") { loadSample() }
+            Button("Clear", role: .destructive) { clearDocument() }
+                .disabled(!hasContent)
+            if !isDetached {
+                Divider()
+                Button("Open in Window") {
+                    coordinator.showDetached()
+                    coordinator.closePanel()
+                }
             }
-            .foregroundStyle(enabled ? (colorScheme == .dark ? Color.white : Color.black) : Color.secondary)
-            .frame(width: 50, height: 38)
-            .contentShape(Rectangle())
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .font(.system(size: 13, weight: .medium))
+                .frame(width: 26, height: 24)
         }
-        .buttonStyle(.plain)
-        .help(helpText)
-        .disabled(!enabled)
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help(String(localized: "More actions"))
     }
 
-    private var divider: some View {
-        Rectangle()
-            .fill(Color.secondary.opacity(0.3))
-            .frame(width: 1, height: 18)
-            .padding(.horizontal, 4)
+    // MARK: - Find Bar
+
+    private var findBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+            TextField("Find in JSON…", text: $searchQuery)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12.5, design: .monospaced))
+                .focused($findFieldFocused)
+                .onSubmit {
+                    stepMatch(forward: !NSEvent.modifierFlags.contains(.shift))
+                }
+            Toggle(isOn: $caseSensitive) {
+                Text(verbatim: "Aa")
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+            }
+            .toggleStyle(.button)
+            .controlSize(.small)
+            .help(String(localized: "Match Case"))
+
+            Text(verbatim: matchCounterText)
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .frame(minWidth: 44, alignment: .trailing)
+
+            Button { stepMatch(forward: false) } label: {
+                Image(systemName: "chevron.up").font(.system(size: 11, weight: .semibold))
+            }
+            .buttonStyle(.plain)
+            .disabled(searchMatches.isEmpty)
+
+            Button { stepMatch(forward: true) } label: {
+                Image(systemName: "chevron.down").font(.system(size: 11, weight: .semibold))
+            }
+            .buttonStyle(.plain)
+            .disabled(searchMatches.isEmpty)
+
+            Button {
+                showFind = false
+                searchQuery = ""
+            } label: {
+                Image(systemName: "xmark").font(.system(size: 11, weight: .semibold))
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Theme.Colors.controlSurface.opacity(0.55))
     }
 
-    // MARK: Seeding
+    // MARK: - Main Content
 
-    private func seedText() {
-        guard text.isEmpty, !initialText.isEmpty else { return }
-        if JSONTool.isValid(initialText), let formatted = try? JSONTool.format(initialText) {
+    private var mainContent: some View {
+        HStack(spacing: 0) {
+            if viewMode == .tree {
+                JSONTreeView(
+                    root: treeRoot,
+                    searchQuery: searchQuery,
+                    canRepair: canRepair,
+                    onCopy: { value, toastMessage in
+                        coordinator.copy(value)
+                        showToast(toastMessage)
+                    },
+                    onRepair: { repairDocument() })
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                JSONSyntaxEditor(
+                    text: $text,
+                    indent: options.indent,
+                    wordWrap: wordWrap,
+                    foldingCommand: foldingCommand,
+                    scrollTarget: scrollTarget,
+                    errorLine: hasContent ? parseError?.line : nil,
+                    colorScheme: colorScheme,
+                    keyMatches: searchMatches,
+                    selectedKeyMatch: selectedMatch,
+                    onCursorChange: { line, column in
+                        cursorLine = line
+                        cursorColumn = column
+                    },
+                    onSmartPaste: { raw in
+                        guard let converted = JSONImport.convert(raw, options: options) else { return nil }
+                        showToast(importToastMessage(converted.format))
+                        return converted.json
+                    })
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background((colorScheme == .dark ? Color.black : Color.white).opacity(0.38))
+                    .overlay {
+                        if !hasContent { emptyPlaceholder }
+                    }
+            }
+
+            if showsRightPane {
+                Divider().overlay(Theme.Colors.separator)
+                rightPane
+                    .frame(minWidth: 260, maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var rightPane: some View {
+        if let exportFormat {
+            outputPreviewPane(
+                title: exportTitle(for: exportFormat),
+                text: parsedValue.map { JSONConverters.convert($0, to: exportFormat) } ?? "",
+                isJSON: false,
+                canApply: false,
+                onApply: {},
+                onClose: { self.exportFormat = nil })
+        } else if hasFilter {
+            outputPreviewPane(
+                title: String(localized: "Filter Result"),
+                text: filterResult ?? "",
+                isJSON: filterResultIsJSON,
+                canApply: filterResultIsJSON && !(filterResult ?? "").isEmpty,
+                onApply: {
+                    if let filterResult, !filterResult.isEmpty {
+                        text = filterResult
+                        filter = ""
+                        showToast(String(localized: "Applied filter result"))
+                    }
+                },
+                onClose: { filter = "" })
+        } else {
+            JSONTreeView(
+                root: treeRoot,
+                searchQuery: searchQuery,
+                canRepair: canRepair,
+                onCopy: { value, toastMessage in
+                    coordinator.copy(value)
+                    showToast(toastMessage)
+                },
+                onRepair: { repairDocument() })
+        }
+    }
+
+    private func outputPreviewPane(
+        title: String,
+        text output: String,
+        isJSON: Bool,
+        canApply: Bool,
+        onApply: @escaping () -> Void,
+        onClose: @escaping () -> Void
+    ) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Text(title)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 4)
+                if canApply {
+                    Button("Apply", action: onApply)
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Color.accentColor)
+                }
+                Button {
+                    coordinator.copy(output)
+                    showToast(String(localized: "Copied output"))
+                } label: {
+                    Label("Copy", systemImage: "doc.on.doc")
+                        .font(.system(size: 11))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(Theme.Colors.controlSurface.opacity(0.45))
+
+            Divider().overlay(Theme.Colors.separator)
+
+            JSONOutputEditor(
+                text: output,
+                isJSON: isJSON,
+                wordWrap: wordWrap,
+                colorScheme: colorScheme)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private var emptyPlaceholder: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Paste JSON, escaped JSON, URL params, XML, or YAML")
+                .font(.system(size: 13.5))
+                .foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                Button("Paste") { pasteFromClipboard() }
+                Button("Sample JSON") { loadSample() }
+                Button("Open File…") { openFile() }
+            }
+            .controlSize(.small)
+        }
+        .padding(.leading, 62)
+        .padding(.top, 26)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func errorBanner(_ error: JSONToolError) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.Colors.destructive)
+            Text(verbatim: "Ln \(error.line), Col \(error.column): \(error.message)")
+                .font(.system(size: 11.5, design: .monospaced))
+                .foregroundStyle(Theme.Colors.destructive)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            Button("Jump") {
+                if viewMode == .tree { viewMode = .code }
+                scrollTarget = JSONScrollTarget(line: error.line, column: error.column)
+            }
+            .controlSize(.small)
+            if canRepair {
+                Button("Auto Repair") { repairDocument() }
+                    .controlSize(.small)
+                    .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Theme.Colors.destructive.opacity(colorScheme == .dark ? 0.14 : 0.09))
+    }
+
+    private func filterErrorBanner(_ message: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.circle")
+                .font(.system(size: 12))
+                .foregroundStyle(.orange)
+            Text(verbatim: message)
+                .font(.system(size: 11.5, design: .monospaced))
+                .foregroundStyle(.orange)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 5)
+        .background(Color.orange.opacity(colorScheme == .dark ? 0.12 : 0.08))
+    }
+
+    // MARK: - Filter & Status Bars
+
+    private var filterBar: some View {
+        HStack(spacing: 8) {
+            Text(verbatim: "this")
+                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(RoundedRectangle(cornerRadius: 4).fill(Theme.Colors.controlSurface))
+
+            TextField(".items[0].name  or  .map(x => x.id)", text: $filter)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12.5, design: .monospaced))
+
+            if hasFilter {
+                Button {
+                    filter = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Theme.Colors.controlSurface.opacity(0.28))
+    }
+
+    private var statusBar: some View {
+        HStack(spacing: 12) {
+            if !hasContent {
+                Text("Ready")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            } else if let error = parseError {
+                Button {
+                    if viewMode == .tree { viewMode = .code }
+                    scrollTarget = JSONScrollTarget(line: error.line, column: error.column)
+                } label: {
+                    HStack(spacing: 4) {
+                        Circle().fill(Theme.Colors.destructive).frame(width: 6, height: 6)
+                        Text(verbatim: "Ln \(error.line), Col \(error.column)")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(Theme.Colors.destructive)
+                    }
+                }
+                .buttonStyle(.plain)
+            } else {
+                HStack(spacing: 4) {
+                    Circle().fill(Theme.Colors.success).frame(width: 6, height: 6)
+                    Text("Valid")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if let summary = rootSummaryText {
+                Text(verbatim: summary)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
+
+            Text(verbatim: "\(formattedBytes) · \(stats.lines) ln")
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(.tertiary)
+
+            Spacer(minLength: 8)
+
+            Text(verbatim: "Ln \(cursorLine), Col \(cursorColumn)")
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(.secondary)
+
+            Button {
+                cycleIndent()
+            } label: {
+                Text(verbatim: options.indent.badgeLabel)
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(RoundedRectangle(cornerRadius: 4).fill(Theme.Colors.controlSurface))
+            }
+            .buttonStyle(.plain)
+            .help(String(localized: "Cycle indentation"))
+
+            Button {
+                options.sortKeys.toggle()
+            } label: {
+                Text("Sort")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(options.sortKeys ? Color.accentColor : .secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(RoundedRectangle(cornerRadius: 4).fill(Theme.Colors.controlSurface))
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                wordWrap.toggle()
+            } label: {
+                Text("Wrap")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(wordWrap ? Color.accentColor : .secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(RoundedRectangle(cornerRadius: 4).fill(Theme.Colors.controlSurface))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 5)
+        .background(Theme.Colors.controlSurface.opacity(0.45))
+    }
+
+    // MARK: - Actions & Analysis
+
+    private func seedText(force: Bool = false) {
+        guard force || text.isEmpty, !initialText.isEmpty else { return }
+        if let converted = JSONImport.convert(initialText, options: options) {
+            text = converted.json
+            showToast(importToastMessage(converted.format))
+        } else if let formatted = try? JSONTool.format(initialText, options: options) {
             text = formatted
         } else {
             text = initialText
         }
-        hasContent = true
+        runAnalysis(for: text)
     }
 
-    // MARK: Actions
+    private func scheduleAnalysis(for snapshot: String) {
+        analysisTask?.cancel()
+        analysisTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled, text == snapshot else { return }
+            runAnalysis(for: snapshot)
+        }
+    }
 
-    private func format() {
+    private func runAnalysis(for snapshot: String) {
+        let trimmed = snapshot.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            parsedValue = nil
+            parseError = nil
+            canRepair = false
+            treeRoot = nil
+            stats = JSONDocumentStats.compute(text: snapshot, value: nil)
+            return
+        }
         do {
-            text = try JSONTool.format(text)
-            error = nil
+            let value = try JSONTool.parseValue(snapshot)
+            parsedValue = value
+            parseError = nil
+            canRepair = false
+            stats = JSONDocumentStats.compute(text: snapshot, value: value)
+            treeRoot = JSONValueTreeNode.build(from: value, sortKeys: options.sortKeys)
+        } catch let error as JSONToolError {
+            parsedValue = nil
+            parseError = error
+            canRepair = JSONRepair.repair(snapshot, options: options) != nil
+            treeRoot = nil
+            stats = JSONDocumentStats.compute(text: snapshot, value: nil)
         } catch {
-            self.error = JSONToolErrorPresenter.message(for: error)
+            parsedValue = nil
+            parseError = JSONToolError(message: error.localizedDescription, line: 1, column: 1)
+            canRepair = false
+            treeRoot = nil
+            stats = JSONDocumentStats.compute(text: snapshot, value: nil)
         }
     }
 
-    private func stripComments() {
-        let stripped = JSONTool.stripComments(text)
-        if stripped != text {
-            if JSONTool.isValid(stripped), let formatted = try? JSONTool.format(stripped) {
-                text = formatted
-            } else {
-                text = stripped
-            }
-            error = nil
-        }
+    private func rebuildTree() {
+        guard let parsedValue else { return }
+        treeRoot = JSONValueTreeNode.build(from: parsedValue, sortKeys: options.sortKeys)
     }
 
-    private func copyCompressed() {
+    private func formatDocument() {
         do {
-            let value = try JSONTool.compact(text)
-            coordinator.copy(value)
-            showToast("已复制压缩 JSON")
-            error = nil
+            text = try JSONTool.format(text, options: options)
+            showToast(String(localized: "Formatted JSON"))
+        } catch let error as JSONToolError {
+            parseError = error
         } catch {
-            self.error = JSONToolErrorPresenter.message(for: error)
+            showToast(error.localizedDescription)
         }
+    }
+
+    private func minifyDocument() {
+        do {
+            text = try JSONTool.compact(text, sortKeys: options.sortKeys)
+            showToast(String(localized: "Minified JSON"))
+        } catch let error as JSONToolError {
+            parseError = error
+        } catch {
+            showToast(error.localizedDescription)
+        }
+    }
+
+    private func repairDocument() {
+        if let repaired = JSONRepair.repair(text, options: options) {
+            text = repaired
+            showToast(String(localized: "Repaired JSON"))
+        } else if let converted = JSONImport.convert(text, options: options) {
+            text = converted.json
+            showToast(importToastMessage(converted.format))
+        } else {
+            showToast(String(localized: "Couldn't repair JSON"))
+        }
+    }
+
+    private func unescapeDocument() {
+        do {
+            text = try JSONTool.unescape(text)
+            showToast(String(localized: "Unescaped JSON"))
+        } catch {
+            showToast(String(localized: "Not an escaped JSON string"))
+        }
+    }
+
+    private func copyDocument() {
+        guard hasContent else { return }
+        coordinator.copy(text)
+        showToast(String(localized: "Copied"))
+    }
+
+    private func copyMinified() {
+        guard let value = parsedValue else { return }
+        coordinator.copy(JSONSerializer.compact(value, sortKeys: options.sortKeys))
+        showToast(String(localized: "Copied minified JSON"))
     }
 
     private func copyEscaped() {
-        do {
-            let value = try JSONTool.escapedCompact(text)
-            coordinator.copy(value)
-            showToast("已复制压缩转义 JSON")
-            error = nil
-        } catch {
-            self.error = JSONToolErrorPresenter.message(for: error)
+        guard let escaped = try? JSONTool.escape(text) else { return }
+        coordinator.copy(escaped)
+        showToast(String(localized: "Copied escaped JSON"))
+    }
+
+    private func pasteFromClipboard() {
+        guard let raw = coordinator.readPasteboard(), !raw.isEmpty else { return }
+        if let converted = JSONImport.convert(raw, options: options) {
+            text = converted.json
+            showToast(importToastMessage(converted.format))
+        } else if let formatted = try? JSONTool.format(raw, options: options) {
+            text = formatted
+            showToast(String(localized: "Formatted JSON"))
+        } else {
+            text = raw
         }
     }
 
-    private func convertXML() {
-        guard let parsed = try? JSONTool.parse(text) else {
-            error = "错误的 JSON 格式"
-            return
+    private func openFile() {
+        Task { @MainActor in
+            guard let content = await coordinator.openFile() else { return }
+            if let formatted = try? JSONTool.format(content, options: options) {
+                text = formatted
+            } else {
+                text = content
+            }
+            showToast(String(localized: "Loaded JSON file"))
         }
-        let xml = JSONTool.toJSONXML(parsed)
-        coordinator.copy(xml)
-        showToast("已复制转换 XML")
-        error = nil
     }
 
-    private func convertTS() {
-        guard let parsed = try? JSONTool.parse(text) else {
-            error = "错误的 JSON 格式"
-            return
+    private func saveFile() {
+        Task { @MainActor in
+            if await coordinator.saveFile(text) {
+                showToast(String(localized: "Saved JSON file"))
+            }
         }
-        let ts = JSONTool.toTypeScript(parsed)
-        coordinator.copy(ts)
-        showToast("已复制转换 TypeScript")
-        error = nil
     }
 
-    /// Evaluating JavaScript for every partial keystroke rebuilds the split editor mid-edit.
+    private func loadSample() {
+        text = Self.sampleJSON
+        runAnalysis(for: Self.sampleJSON)
+    }
+
+    private func clearDocument() {
+        text = ""
+        filter = ""
+        searchQuery = ""
+        exportFormat = nil
+    }
+
+    private func cycleIndent() {
+        let all = JSONFormatOptions.Indent.allCases
+        let current = all.firstIndex(of: options.indent) ?? 0
+        options.indent = all[(current + 1) % all.count]
+        if parsedValue != nil, let formatted = try? JSONTool.format(text, options: options) {
+            text = formatted
+        }
+    }
+
+    private func toggleFind() {
+        showFind.toggle()
+        if showFind {
+            findFieldFocused = true
+        } else {
+            searchQuery = ""
+        }
+    }
+
     private func scheduleFilter() {
         filterTask?.cancel()
         let expression = filter
+        let snapshot = text
         filterTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(180))
-            guard !Task.isCancelled, filter == expression else { return }
-            applyFilter()
+            try? await Task.sleep(for: .milliseconds(160))
+            guard !Task.isCancelled, filter == expression, text == snapshot else { return }
+            applyFilter(expression: expression, snapshot: snapshot)
         }
     }
 
-    private func applyFilter() {
-        let expr = filter.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !expr.isEmpty else { filterResult = nil; return }
+    private func applyFilter(expression: String, snapshot: String) {
+        let expr = expression.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !expr.isEmpty else {
+            filterResult = nil
+            filterError = nil
+            filterResultIsJSON = false
+            return
+        }
         do {
-            let result = try JSONTool.filter(text, expression: expr)
+            let result = try JSONTool.filter(snapshot, expression: expr)
             if let str = result as? String {
                 filterResult = str
-            } else if let compacted = try? JSONTool.compact(result) {
-                filterResult = (try? JSONTool.format(compacted)) ?? compacted
+                filterResultIsJSON = false
             } else {
-                filterResult = String(describing: result)
+                let value = JSONDocumentValue.fromFoundationObject(result)
+                filterResult = JSONSerializer.format(value, options: options)
+                filterResultIsJSON = true
             }
-            error = nil
+            filterError = nil
         } catch {
             filterResult = nil
-            self.error = JSONToolErrorPresenter.message(for: error)
+            filterResultIsJSON = false
+            filterError = (error as? JSONToolError)?.message ?? error.localizedDescription
         }
     }
 
-    private func updateKeyMatches() {
-        let previousSelection = selectedKeyMatch
-        keyMatches = JSONTool.textMatches(text, query: keyQuery)
-        selectedKeyMatch = keyMatches.isEmpty ? 0 : min(previousSelection, keyMatches.count - 1)
+    private func updateSearchMatches() {
+        let previous = selectedMatch
+        searchMatches = JSONTool.textMatches(text, query: searchQuery, caseSensitive: caseSensitive)
+        selectedMatch = searchMatches.isEmpty ? 0 : min(previous, searchMatches.count - 1)
     }
 
     private func stepMatch(forward: Bool) {
-        guard !keyMatches.isEmpty else { return }
-        if forward { selectedKeyMatch = (selectedKeyMatch + 1) % keyMatches.count }
-        else { selectedKeyMatch = (selectedKeyMatch - 1 + keyMatches.count) % keyMatches.count }
+        guard !searchMatches.isEmpty else { return }
+        if forward {
+            selectedMatch = (selectedMatch + 1) % searchMatches.count
+        } else {
+            selectedMatch = (selectedMatch - 1 + searchMatches.count) % searchMatches.count
+        }
     }
 
-    // MARK: Toast
+    private func handleEscape() -> Bool {
+        if showFind {
+            showFind = false
+            searchQuery = ""
+            return true
+        }
+        if exportFormat != nil {
+            exportFormat = nil
+            return true
+        }
+        if hasFilter {
+            filter = ""
+            return true
+        }
+        return false
+    }
+
+    private func installShortcutMonitor() {
+        guard shortcutMonitor == nil else { return }
+        shortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { event in
+            guard let hostWindow, event.window == hostWindow else { return event }
+            let mods = event.modifierFlags.intersection([.command, .option, .shift, .control])
+            let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
+
+            if event.keyCode == 53, isDetached, handleEscape() { return nil }
+            if mods == [.command], key == "f" { toggleFind(); return nil }
+            if mods == [.command, .shift] || mods == [.option], key == "f", parsedValue != nil {
+                formatDocument(); return nil
+            }
+            if mods == [.command, .shift], key == "m", parsedValue != nil {
+                minifyDocument(); return nil
+            }
+            if mods == [.command, .shift], key == "r", canRepair {
+                repairDocument(); return nil
+            }
+            if mods == [.option], key == "c", parsedValue != nil {
+                copyMinified(); return nil
+            }
+            if mods == [.option], key == "\\", parsedValue != nil {
+                copyEscaped(); return nil
+            }
+            if mods == [.option], key == "[" { foldingCommand = .collapseAll; return nil }
+            if mods == [.option], key == "]" { foldingCommand = .expandAll; return nil }
+            if mods == [.command], key == "o" { openFile(); return nil }
+            if mods == [.command], key == "s", hasContent { saveFile(); return nil }
+            if mods == [.command], key == "1" { viewMode = .code; return nil }
+            if mods == [.command], key == "2" { viewMode = .tree; return nil }
+            if mods == [.command], key == "3" { viewMode = .split; return nil }
+            return event
+        }
+    }
+
+    // MARK: - Formatting Helpers
+
+    private var matchCounterText: String {
+        if searchMatches.isEmpty { return "0" }
+        return "\(selectedMatch + 1)/\(searchMatches.count)"
+    }
+
+    private var formattedBytes: String {
+        Int64(stats.bytes).formatted(.byteCount(style: .file))
+    }
+
+    private var rootSummaryText: String? {
+        guard let rootKind = stats.rootKind else { return nil }
+        switch rootKind {
+        case .object(let count): return "Object{\(count)}"
+        case .array(let count): return "Array[\(count)]"
+        case .string: return "String"
+        case .number: return "Number"
+        case .bool: return "Boolean"
+        case .null: return "Null"
+        }
+    }
+
+    private func exportTitle(for format: JSONExportFormat) -> String {
+        switch format {
+        case .typeScript: return "TypeScript"
+        case .swiftCodable: return "Swift Codable"
+        case .yaml: return "YAML"
+        case .xml: return "XML"
+        case .urlQuery: return "URL Query"
+        }
+    }
+
+    private func indentMenuTitle(_ indent: JSONFormatOptions.Indent) -> LocalizedStringKey {
+        switch indent {
+        case .twoSpaces: return "2 Spaces"
+        case .fourSpaces: return "4 Spaces"
+        case .tab: return "Tab"
+        }
+    }
+
+    private func importToastMessage(_ format: JSONImport.SourceFormat) -> String {
+        switch format {
+        case .escapedJSON: return String(localized: "Unescaped JSON")
+        case .urlParams: return String(localized: "Converted URL params to JSON")
+        case .xml: return String(localized: "Converted XML to JSON")
+        case .yaml: return String(localized: "Converted YAML to JSON")
+        case .relaxedJSON: return String(localized: "Repaired JSON")
+        }
+    }
 
     private struct ToastState: Equatable {
         let message: String
@@ -329,10 +990,14 @@ struct JSONToolWindowView: View {
 
     private func showToast(_ message: String) {
         let state = ToastState(message: message)
-        withAnimation { toast = state }
-        Task { @MainActor in
-            try? await Task.sleep(for: .seconds(2))
-            withAnimation { if toast?.id == state.id { toast = nil } }
+        withAnimation(.easeOut(duration: 0.16)) { toast = state }
+        toastTask?.cancel()
+        toastTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.8))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeIn(duration: 0.16)) {
+                if toast?.id == state.id { toast = nil }
+            }
         }
     }
 
@@ -340,414 +1005,88 @@ struct JSONToolWindowView: View {
         Text(state.message)
             .font(.callout)
             .foregroundStyle(.white)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-            .background(Color.black.opacity(0.75))
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .offset(y: -50)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .background(Capsule().fill(Color.black.opacity(0.78)))
+            .offset(y: -66)
             .transition(.move(edge: .bottom).combined(with: .opacity))
     }
+
+    private static let sampleJSON = """
+        {
+          "service": "tinycast",
+          "version": 2,
+          "snowflake_id": 9007199254740993,
+          "active": true,
+          "note": "你好，JSON 工具",
+          "website": "https://tinycast.dev/docs",
+          "items": [
+            { "id": 1, "name": "Alpha", "tags": ["fast", "native"] },
+            { "id": 2, "name": "Beta", "ratio": 0.75, "meta": null }
+          ]
+        }
+        """
 }
 
-// MARK: - Key search results
-
-private struct JSONKeySearchResults: View {
-    let matches: [JSONTextMatch]
-    @Binding var selection: Int
+private struct JSONToolbarButton: View {
+    let symbol: String
+    let label: LocalizedStringResource
+    let enabled: Bool
+    var tinted = false
+    let action: () -> Void
 
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 2) {
-                ForEach(matches.indices, id: \.self) { index in
-                    let match = matches[index]
-                    Button { selection = index } label: {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(verbatim: "\(match.line): \(match.snippet)")
-                                .font(.system(size: 11, design: .monospaced))
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 8)
-                        .background(selection == index ? Theme.Colors.controlSurface : .clear)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(6)
+        Button(action: action) {
+            Label(label.resolved(), systemImage: symbol)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(
+                    !enabled ? Color.secondary.opacity(0.55)
+                        : (tinted ? Color.orange : Theme.Colors.textPrimary))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(tinted ? Color.orange.opacity(0.16) : Theme.Colors.controlSurface))
         }
-        .overlay {
-            if matches.isEmpty { ContentUnavailableView("没有匹配", systemImage: "magnifyingglass") }
-        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
     }
 }
 
-// MARK: - Output editor (read-only, for JS filter results)
+private struct JSONToolbarIconButton: View {
+    let symbol: String
+    let label: LocalizedStringResource
+    let active: Bool
+    let action: () -> Void
 
-struct JSONOutputEditor: NSViewRepresentable {
-    let text: String
-    let colorScheme: ColorScheme
-
-    func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSScrollView()
-        scroll.hasVerticalScroller = true
-        scroll.hasHorizontalScroller = true
-        scroll.borderType = .noBorder
-        scroll.drawsBackground = false
-
-        let editor = NSTextView()
-        editor.isEditable = false
-        editor.isSelectable = true
-        editor.isRichText = true
-        editor.font = NSFont.monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
-        editor.backgroundColor = colorScheme == .dark ? NSColor(red: 0.19, green: 0.19, blue: 0.2, alpha: 1) : NSColor(red: 0.965, green: 0.97, blue: 0.97, alpha: 1)
-        editor.drawsBackground = true
-        editor.isVerticallyResizable = true
-        editor.isHorizontallyResizable = true
-        editor.autoresizingMask = [.width]
-        editor.textContainer?.widthTracksTextView = false
-        editor.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-        scroll.documentView = editor
-        context.coordinator.editor = editor
-        return scroll
-    }
-
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
-        guard let editor = context.coordinator.editor, editor.string != text else { return }
-        let plain = NSAttributedString(string: text, attributes: [
-            .font: NSFont.monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular),
-            .foregroundColor: NSColor.labelColor,
-        ])
-        editor.textStorage?.setAttributedString(plain)
-    }
-
-    @MainActor
-    final class Coordinator: NSObject {
-        weak var editor: NSTextView?
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-}
-
-// MARK: - Input editor with line numbers, folding, syntax tinting
-
-/// A plain editor with a line-number gutter, per-kind JSON tinting and code folding.
-struct JSONSyntaxEditor: NSViewRepresentable {
-    @Binding var text: String
-    var foldingCommand: JSONFoldingCommand?
-    var colorScheme: ColorScheme
-    var keyMatches: [JSONTextMatch]
-    var selectedKeyMatch: Int
-
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
-
-    func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSScrollView()
-        scroll.hasVerticalScroller = true
-        scroll.hasHorizontalScroller = true
-        scroll.borderType = .noBorder
-        scroll.drawsBackground = false
-        scroll.hasVerticalRuler = true
-        scroll.rulersVisible = true
-
-        let editor = NSTextView()
-        editor.delegate = context.coordinator
-        editor.isRichText = true
-        editor.allowsUndo = true
-        editor.isAutomaticQuoteSubstitutionEnabled = false
-        editor.isAutomaticDashSubstitutionEnabled = false
-        editor.isAutomaticTextReplacementEnabled = false
-        editor.font = NSFont.monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
-        editor.backgroundColor = .clear
-        editor.drawsBackground = false
-        editor.isVerticallyResizable = true
-        editor.isHorizontallyResizable = true
-        editor.autoresizingMask = [.width]
-        editor.textContainer?.widthTracksTextView = false
-        editor.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-        scroll.documentView = editor
-        context.coordinator.editor = editor
-
-        let ruler = JSONLineNumberRuler(scrollView: scroll, orientation: .verticalRuler)
-        ruler.ruleThickness = 44
-        ruler.coordinator = context.coordinator
-        scroll.verticalRulerView = ruler
-        context.coordinator.ruler = ruler
-
-        context.coordinator.setText(text)
-        return scroll
-    }
-
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
-        context.coordinator.parent = self
-        context.coordinator.setText(text)
-        if let foldingCommand {
-            switch foldingCommand {
-            case .collapseAll: context.coordinator.collapseAll()
-            case .expandAll: context.coordinator.expandAll()
-            }
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(active ? Color.accentColor : Theme.Colors.textSecondary)
+                .frame(width: 26, height: 24)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(active ? Color.accentColor.opacity(0.16) : .clear))
         }
-        context.coordinator.highlight(keyMatches, selected: selectedKeyMatch)
-    }
-
-    @MainActor
-    final class Coordinator: NSObject, NSTextViewDelegate {
-        var parent: JSONSyntaxEditor
-        weak var editor: NSTextView?
-        weak var ruler: JSONLineNumberRuler?
-        private var updating = false
-        private var tintWorkItem: DispatchWorkItem?
-        private(set) var foldedStarts: Set<Int> = []
-        private var originals: [Int: String] = [:]
-        /// The binding's source stays intact while the editor temporarily renders folded content.
-        private var unfoldedText = ""
-        private var searchRanges: [NSRange] = []
-
-        init(_ parent: JSONSyntaxEditor) { self.parent = parent }
-
-        var folds: [JSONFold] {
-            guard let editor else { return [] }
-            return JSONTool.folds(editor.string)
-        }
-
-        func toggleFold(at line: Int) {
-            guard let editor, let fold = folds.first(where: { $0.line == line }) else { return }
-            if foldedStarts.contains(fold.start) {
-                expandFold(fold, in: editor)
-            } else {
-                collapseFold(fold, in: editor)
-            }
-            applyTint()
-            ruler?.needsDisplay = true
-        }
-
-        func collapseAll() {
-            guard let editor else { return }
-            expandAll()
-            // Collapsing only outer containers keeps the folded document syntactically balanced.
-            for fold in folds.filter({ $0.depth == 0 }) {
-                collapseFold(fold, in: editor)
-            }
-            applyTint()
-            ruler?.needsDisplay = true
-        }
-
-        func expandAll() {
-            guard let editor, !foldedStarts.isEmpty else { return }
-            updating = true
-            defer { updating = false }
-            editor.textStorage?.setAttributedString(NSAttributedString(string: unfoldedText, attributes: [
-                .font: NSFont.monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular),
-                .foregroundColor: NSColor.labelColor,
-            ]))
-            foldedStarts.removeAll()
-            originals.removeAll()
-            applyTint(to: unfoldedText)
-            ruler?.needsDisplay = true
-        }
-
-        private func collapseFold(_ fold: JSONFold, in editor: NSTextView) {
-            let interior = NSRange(location: fold.start + 1, length: fold.end - fold.start - 1)
-            guard interior.length > 0 else { return }
-            let original = (editor.string as NSString).substring(with: interior)
-            originals[fold.start] = original
-            replace(in: editor, range: interior, with: "…")
-            foldedStarts.insert(fold.start)
-        }
-
-        private func expandFold(_ fold: JSONFold, in editor: NSTextView) {
-            guard let original = originals.removeValue(forKey: fold.start) else { return }
-            let interior = NSRange(location: fold.start + 1, length: fold.end - fold.start - 1)
-            replace(in: editor, range: interior, with: original)
-            foldedStarts.remove(fold.start)
-        }
-
-        private func replace(in editor: NSTextView, range: NSRange, with string: String) {
-            updating = true
-            defer { updating = false }
-            let storage = editor.textStorage!
-            let replacement = NSAttributedString(string: string, attributes: [
-                .font: NSFont.monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular),
-                .foregroundColor: NSColor.labelColor,
-            ])
-            storage.replaceCharacters(in: range, with: replacement)
-            if let layout = editor.layoutManager {
-                layout.invalidateLayout(forCharacterRange: range, actualCharacterRange: nil)
-            }
-        }
-
-        func textDidChange(_ notification: Notification) {
-            guard !updating, let editor else { return }
-            foldedStarts.removeAll()
-            originals.removeAll()
-            unfoldedText = editor.string
-            parent.text = editor.string
-            ruler?.needsDisplay = true
-            scheduleTint()
-        }
-
-        func setText(_ value: String) {
-            guard let editor, !updating else { return }
-            // Folding changes only the displayed text. A SwiftUI refresh carrying the same source
-            // must not overwrite that temporary display before the user can expand it again.
-            if !foldedStarts.isEmpty, value == unfoldedText { return }
-            guard editor.string != value else { return }
-            updating = true
-            defer { updating = false }
-            foldedStarts.removeAll()
-            originals.removeAll()
-            unfoldedText = value
-            let selectedRange = editor.selectedRange()
-            editor.undoManager?.disableUndoRegistration()
-            let plain = NSAttributedString(string: value, attributes: [
-                .font: NSFont.monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular),
-                .foregroundColor: NSColor.labelColor,
-            ])
-            editor.textStorage?.setAttributedString(plain)
-            editor.undoManager?.enableUndoRegistration()
-            let location = min(selectedRange.location, value.utf16.count)
-            let length = min(selectedRange.length, value.utf16.count - location)
-            editor.setSelectedRange(NSRange(location: location, length: length))
-            applyTint(to: value)
-            ruler?.needsDisplay = true
-        }
-
-        private func scheduleTint() {
-            tintWorkItem?.cancel()
-            let work = DispatchWorkItem { [weak self] in self?.applyTint() }
-            tintWorkItem = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
-        }
-
-        private func applyTint() {
-            guard let editor else { return }
-            applyTint(to: editor.string)
-        }
-
-        func highlight(_ matches: [JSONTextMatch], selected: Int) {
-            guard let storage = editor?.textStorage else { return }
-            for range in searchRanges where NSMaxRange(range) <= storage.length {
-                storage.removeAttribute(.backgroundColor, range: range)
-            }
-            searchRanges = matches.map(\.range)
-            for (index, match) in matches.enumerated() where NSMaxRange(match.range) <= storage.length {
-                // Only the active match fills; the rest outline so 65 hits don't flood the page.
-                let color = index == selected ? NSColor.systemYellow.withAlphaComponent(0.42)
-                    : NSColor.systemYellow.withAlphaComponent(0.9)
-                if index == selected {
-                    storage.addAttribute(.backgroundColor, value: color, range: match.range)
-                } else {
-                    storage.addAttribute(.underlineColor, value: color, range: match.range)
-                    storage.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: match.range)
-                }
-            }
-            if matches.indices.contains(selected) { editor?.scrollRangeToVisible(matches[selected].range) }
-        }
-
-        private func applyTint(to value: String) {
-            guard let storage = editor?.textStorage else { return }
-            let colors: [JSONSyntaxKind: NSColor] = [
-                .key: .systemBlue, .string: .systemGreen, .number: .systemOrange,
-                .bool: .systemPurple, .null: .systemPurple, .punctuation: .secondaryLabelColor,
-            ]
-            let fullRange = NSRange(location: 0, length: storage.length)
-            storage.beginEditing()
-            storage.addAttribute(.foregroundColor, value: NSColor.labelColor, range: fullRange)
-            for token in JSONTool.syntaxTokens(value) {
-                storage.addAttribute(.foregroundColor, value: colors[token.kind] ?? NSColor.labelColor, range: token.nsRange)
-            }
-            storage.endEditing()
-        }
+        .buttonStyle(.plain)
+        .help(label.resolved())
+        .accessibilityLabel(label.resolved())
     }
 }
 
-// MARK: - Ruler
+private struct JSONHostWindowFinder: NSViewRepresentable {
+    @Binding var window: NSWindow?
 
-final class JSONLineNumberRuler: NSRulerView {
-    weak var coordinator: JSONSyntaxEditor.Coordinator?
-    private let font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
-
-    override func drawHashMarksAndLabels(in rect: NSRect) {
-        guard let coordinator, let textView = coordinator.editor,
-              let layout = textView.layoutManager, let container = textView.textContainer else { return }
-        let visible = textView.enclosingScrollView?.contentView.bounds ?? rect
-        let glyphRange = layout.glyphRange(forBoundingRect: visible, in: container)
-        let lines = JSONTool.lineNumbers(for: textView.string)
-        let foldsByLine = Dictionary(grouping: coordinator.folds, by: { $0.line })
-        layout.enumerateLineFragments(forGlyphRange: glyphRange) { _, usedRect, _, lineGlyphRange, _ in
-            let characterRange = layout.characterRange(forGlyphRange: lineGlyphRange, actualGlyphRange: nil)
-            let location = min(characterRange.location, max(0, lines.count - 1))
-            let line = lines[location]
-            let documentY = usedRect.minY + textView.textContainerInset.height
-            let y = documentY - (textView.enclosingScrollView?.contentView.bounds.origin.y ?? 0)
-            let baseline = y + (usedRect.height - self.font.ascender + self.font.descender) / 2
-
-            if let fold = foldsByLine[line]?.first {
-                let isCollapsed = coordinator.foldedStarts.contains(fold.start)
-                let symbol = NSAttributedString(string: isCollapsed ? "▶" : "▼", attributes: [
-                    .font: NSFont.systemFont(ofSize: 8, weight: .semibold),
-                    .foregroundColor: NSColor.secondaryLabelColor,
-                ])
-                symbol.draw(at: NSPoint(x: 8, y: baseline - 2))
-            }
-
-            let label = NSAttributedString(string: String(line), attributes: [
-                .font: self.font, .foregroundColor: NSColor.secondaryLabelColor,
-            ])
-            label.draw(at: NSPoint(x: self.bounds.width - label.size().width - 8, y: baseline))
-        }
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        Task { @MainActor in window = view.window }
+        return view
     }
 
-    override func mouseDown(with event: NSEvent) {
-        let point = convert(event.locationInWindow, from: nil)
-        guard let coordinator, let textView = coordinator.editor,
-              let layout = textView.layoutManager, let container = textView.textContainer else {
-            super.mouseDown(with: event)
-            return
+    func updateNSView(_ nsView: NSView, context: Context) {
+        if window !== nsView.window {
+            Task { @MainActor in window = nsView.window }
         }
-        let visible = textView.enclosingScrollView?.contentView.bounds ?? bounds
-        let glyphRange = layout.glyphRange(forBoundingRect: visible, in: container)
-        let foldableLines = Set(coordinator.folds.map { $0.line })
-        var hitLine: Int?
-        layout.enumerateLineFragments(forGlyphRange: glyphRange) { _, usedRect, _, lineGlyphRange, _ in
-            let characterRange = layout.characterRange(forGlyphRange: lineGlyphRange, actualGlyphRange: nil)
-            let lines = JSONTool.lineNumbers(for: textView.string)
-            let location = min(characterRange.location, max(0, lines.count - 1))
-            let line = lines[location]
-            let documentY = usedRect.minY + textView.textContainerInset.height
-            let y = documentY - (textView.enclosingScrollView?.contentView.bounds.origin.y ?? 0)
-            if foldableLines.contains(line), point.x < 24, point.y >= y, point.y <= y + usedRect.height {
-                hitLine = line
-            }
-        }
-        if let hitLine {
-            coordinator.toggleFold(at: hitLine)
-            return
-        }
-        super.mouseDown(with: event)
-    }
-}
-
-// MARK: - Helpers
-
-enum JSONFoldingCommand: Equatable {
-    case collapseAll
-    case expandAll
-}
-
-private enum JSONToolErrorPresenter {
-    static func message(for error: Error) -> String {
-        if let jsonError = error as? JSONToolError {
-            return "第 \(jsonError.line) 行，第 \(jsonError.column) 列：\(jsonError.message)"
-        }
-        return (error as NSError).localizedDescription
-    }
-}
-
-private extension View {
-    func userSelectDisabled() -> some View {
-        self
     }
 }

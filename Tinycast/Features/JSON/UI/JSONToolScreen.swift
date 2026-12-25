@@ -1,7 +1,7 @@
+import AppKit
 import SwiftUI
 
-/// The JSON tool mounted inside the palette: the editor takes the keyboard, the palette's
-/// header carries the back button, and Escape pops to the launcher the summon came from.
+/// The JSON tool mounted inside the palette with window-scoped Escape handling.
 @MainActor
 struct JSONToolScreen {
     let coordinator: JSONToolCoordinator
@@ -10,7 +10,6 @@ struct JSONToolScreen {
 }
 
 extension JSONToolScreen: PaletteScreen {
-
     struct Row: Identifiable {
         let id = UUID()
     }
@@ -39,17 +38,40 @@ extension JSONToolScreen: PaletteScreen {
     func headerAccessory(
         at selection: Int, focus: FocusState<String?>.Binding
     ) -> PaletteHeaderAccessory? {
-        // The docked tool title bar names the screen; a header-side title would duplicate it.
         nil
     }
 
     @ViewBuilder
     func body(selection: Int, scroll: ScrollIntent) -> AnyView {
         AnyView(
-            JSONToolWindowView(coordinator: coordinator, initialText: vm.jsonToolText)
+            JSONToolWindowView(
+                coordinator: coordinator,
+                initialText: vm.jsonToolText,
+                seedToken: UUID(),
+                isDetached: false)
                 .id(vm.jsonToolText)
-                // The editor consumes Escape once it owns the keyboard; pop before it can.
-                .modifier(ToolEscapePopper(onPop: coordinator.closePanel))
+                .modifier(JSONPaletteEscapeMonitor(coordinator: coordinator))
         )
+    }
+}
+
+private struct JSONPaletteEscapeMonitor: ViewModifier {
+    let coordinator: JSONToolCoordinator
+    @State private var monitor: Any?
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear {
+                guard monitor == nil else { return }
+                monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { event in
+                    guard event.keyCode == 53, coordinator.isPaletteEvent(event) else { return event }
+                    coordinator.handlePaletteEscape()
+                    return nil
+                }
+            }
+            .onDisappear {
+                if let monitor { NSEvent.removeMonitor(monitor) }
+                monitor = nil
+            }
     }
 }

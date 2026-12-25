@@ -82,6 +82,15 @@ struct ReminderContentTest {
         check("typed path stays path-only",
               !CommandCatalog.contentMatches(for: "/Applications").contains { $0.id == CommandID.translate.rawValue })
 
+        let timerEntry = CommandCatalog.timerRow(for: "25m 喝水")
+        check("timer content row matches 25m 喝水", timerEntry?.id == CommandID.startTimer.rawValue)
+        let timerDraft = timerEntry.flatMap { CommandCatalog.timerDraft(from: $0) }
+        check("timer draft round-trips duration", timerDraft?.duration == 1500)
+        check("timer draft round-trips title", timerDraft?.title == "喝水")
+        check("timer draft round-trips kind", timerDraft?.kind == .countdown)
+        check("timer leads contentMatches before translate/reminder",
+              CommandCatalog.contentMatches(for: "25m 喝水").first?.id == CommandID.startTimer.rawValue)
+
         if failures.isEmpty {
             print("reminder-content-test: all passed")
         } else {

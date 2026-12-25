@@ -77,6 +77,19 @@ enum BigBang {
         return Set(min(anchor, tapped)...max(anchor, tapped))
     }
 
+    static func selectAll(_ words: [BigBangWord]) -> Set<Int> {
+        Set(words.map(\.index))
+    }
+
+    static func searchURL(for query: String) -> URL? {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+            var components = URLComponents(string: "https://www.google.com/search")
+        else { return nil }
+        components.queryItems = [URLQueryItem(name: "q", value: trimmed)]
+        return components.url
+    }
+
     private static func needsSpace(_ a: String, _ b: String) -> Bool {
         func isCJK(_ character: Character?) -> Bool {
             guard let character, let scalar = character.unicodeScalars.first else { return false }

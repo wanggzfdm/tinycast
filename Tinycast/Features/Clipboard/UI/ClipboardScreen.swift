@@ -156,6 +156,9 @@ struct ClipboardScreen: PaletteScreen {
                     if let index = rows.firstIndex(of: item) { vm.selection = index }
                     openActions()
                 },
+                onPin: { core.clipboardCoordinator.togglePinnedClip($0) },
+                onCopy: { core.clipboardCoordinator.copyToClipboard($0) },
+                onCopyText: { core.clipboardCoordinator.copyImageText($0) },
                 onDragPayload: { core.clipboardCoordinator.dragPayload(for: $0) },
                 onDragDropped: { core.paletteCoordinator.dragLanded() })
         } else {

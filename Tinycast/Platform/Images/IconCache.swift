@@ -50,6 +50,8 @@ struct SymbolTint: Hashable, Sendable {
 
     /// A distinct purple, so Big Bang reads apart from the translate row.
     static let bigBangPurple = SymbolTint(key: "bigBang", color: .systemPurple)
+
+    static let timerOrange = SymbolTint(key: "timer", color: .systemOrange)
 }
 
 enum SystemSymbolName {

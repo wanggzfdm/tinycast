@@ -8,25 +8,49 @@ struct ClipboardCardsView: View {
     let onSelect: (ClipboardItem) -> Void
     let onActivate: () -> Void
     let onActions: (ClipboardItem) -> Void
+    let onPin: (ClipboardItem) -> Void
+    let onCopy: (ClipboardItem) -> Void
+    let onCopyText: (ClipboardItem) -> Void
     let onDragPayload: (ClipboardItem) -> ClipDragPayload?
     let onDragDropped: () -> Void
     @Environment(ClipboardStore.self) private var store
+
+    private struct CardEntry: Identifiable {
+        let item: ClipboardItem
+        let slot: Character?
+        var id: ClipboardItem.ID { item.id }
+    }
+
+    private var entries: [CardEntry] {
+        var pinnedSlot = 0
+        return results.map { item in
+            let slot = item.isPinned ? FavoriteSlots.digit(at: pinnedSlot) : nil
+            if item.isPinned { pinnedSlot += 1 }
+            return CardEntry(item: item, slot: slot)
+        }
+    }
 
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal) {
                 LazyHStack(spacing: metrics.spacing.md) {
-                    ForEach(results) { item in
+                    ForEach(entries) { entry in
                         ClipboardCard(
-                            item: item,
-                            selected: item.id == selectedID,
-                            imageURL: store.imageURL(for: item),
-                            onSelect: { onSelect(item) },
+                            item: entry.item,
+                            selected: entry.item.id == selectedID,
+                            imageURL: store.imageURL(for: entry.item),
+                            ownsImage: store.ownsImage(of: entry.item),
+                            slot: entry.slot,
+                            onSelect: { onSelect(entry.item) },
                             onActivate: onActivate,
-                            onActions: { onActions(item) },
-                            onDragPayload: { onDragPayload(item) },
+                            onActions: { onActions(entry.item) },
+                            onPin: { onPin(entry.item) },
+                            onCopy: { onCopy(entry.item) },
+                            onCopyText: entry.item.offersTextExtraction
+                                ? { onCopyText(entry.item) } : nil,
+                            onDragPayload: { onDragPayload(entry.item) },
                             onDragDropped: onDragDropped)
-                        .id(item.id)
+                        .id(entry.item.id)
                     }
                 }
                 .padding(.horizontal, metrics.spacing.md)

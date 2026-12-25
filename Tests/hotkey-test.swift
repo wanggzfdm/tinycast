@@ -351,7 +351,7 @@ struct DoubleTapDetectorTests {
             unbindable
                 == [
                     .openInBrowser, .runShellCommand, .openInTerminal, .revealInFinder,
-                    .openInVisualStudioCode, .quit
+                    .openInEditor, .quit
                 ],
             "only the query-driven rows and Quit are unbindable — got \(unbindable.map(\.name))")
         expect(

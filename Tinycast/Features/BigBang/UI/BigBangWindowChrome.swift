@@ -1,23 +1,25 @@
 import AppKit
 import SwiftUI
 
-/// Big Bang's true glass window: the window body turns transparent (`BigBangWindowChrome`)
-/// so the system glass samples the desktop, and the tool content mounts as the glass's
-/// `contentView` — the only placement whose z-order the effect guarantees.
+/// Big Bang's true glass window: transparent body lets system glass sample the desktop.
 struct BigBangWindowContent: View {
-    let source: String
-    var phonetics: PhoneticsStore?
-    var speech: SpeechSpeaker?
+    let coordinator: BigBangCoordinator
 
     var body: some View {
-        BigBangScreen(source: source, phonetics: phonetics, speech: speech)
+        BigBangScreen(
+            source: coordinator.source,
+            phonetics: coordinator.phonetics,
+            speech: coordinator.speech,
+            onSearchWeb: { coordinator.searchWeb($0) },
+            onAddReminder: { coordinator.addReminder($0) },
+            onAskAI: coordinator.aiEnabled ? { coordinator.askAI($0) } : nil,
+            onClose: { coordinator.close() })
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(GlassEffectView(cornerRadius: 0) { EmptyView() }.ignoresSafeArea())
     }
 }
 
-/// Marks Big Bang's window as a glass-backed one: the window body must be transparent, or
-/// the glass samples the window's own fill instead of the desktop behind it.
+/// Marks Big Bang's window as glass-backed so the glass samples the desktop behind it.
 @MainActor
 final class BigBangWindowChrome: WindowChrome {
     func install(in window: NSWindow) {
