@@ -2,8 +2,8 @@ import Foundation
 
 /// Pure layout and 2D navigation rules shared by `LauncherList` and `LauncherScreen`.
 enum LauncherLayout {
-    static let gridColumns = 6
-    static let idleRecommendationLimit = 6
+    static let gridColumns = 8
+    static let idleRecommendationLimit = 8
 
     enum Category: Hashable, Sendable, CaseIterable {
         case apps

@@ -93,11 +93,12 @@ struct LauncherList: View {
                         columns: LauncherLayout.gridColumns,
                         selectedRowID: selectedRowID,
                         running: { runningApps.isRunning($0) },
-                        dragFor: { drag(for: $0) })
+                        dragFor: { drag(for: $0) },
+                        verticalPadding: 2)
                 }
                 .padding(.horizontal, metrics.spacing.md)
-                .padding(.top, metrics.spacing.xs)
-                .padding(.bottom, metrics.spacing.xs)
+                .padding(.top, metrics.spacing.xxs)
+                .padding(.bottom, metrics.spacing.lg)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             } else {
                 ScrollViewReader { proxy in
@@ -354,6 +355,7 @@ private struct AppGridBlock: View {
     let selectedRowID: String?
     let running: (AppEntry) -> Bool
     let dragFor: (AppEntry) -> RowDrag?
+    var verticalPadding: CGFloat?
 
     private var tileColumns: [GridItem] {
         Array(repeating: GridItem(.flexible(), spacing: metrics.spacing.xs), count: columns)
@@ -374,7 +376,7 @@ private struct AppGridBlock: View {
                     .selectionFrame(selected)
             }
         }
-        .padding(.vertical, metrics.spacing.xs)
+        .padding(.vertical, verticalPadding ?? metrics.spacing.xs)
     }
 }
 
@@ -400,31 +402,31 @@ private struct AppTile: View {
 
     var body: some View {
         VStack(spacing: metrics.spacing.xs) {
-            AppIconView(app: app, pointSize: 42)
-                .frame(width: 42, height: 42)
+            AppIconView(app: app, pointSize: 36)
+                .frame(width: 36, height: 36)
                 .shadow(
-                    color: .black.opacity(selected ? 0.22 : 0.10),
-                    radius: selected ? 5 : 2, y: selected ? 2 : 1)
+                    color: .black.opacity(selected ? 0.18 : 0.08),
+                    radius: selected ? 4 : 1.5, y: selected ? 1.5 : 1)
             Text(app.name)
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(Theme.Colors.textPrimary)
+                .foregroundStyle(selected ? Theme.Colors.textPrimary : Theme.Colors.textPrimary.opacity(0.92))
                 .lineLimit(1)
                 .frame(maxWidth: .infinity)
         }
-        .padding(.top, 10)
-        .padding(.bottom, 9)
-        .padding(.horizontal, 6)
+        .padding(.top, 7)
+        .padding(.bottom, 6)
+        .padding(.horizontal, 4)
         .background(
-            RoundedRectangle(cornerRadius: metrics.radius.emojiCell, style: .continuous)
+            RoundedRectangle(cornerRadius: metrics.radius.row, style: .continuous)
                 .fill(fill)
                 .overlay(
-                    RoundedRectangle(cornerRadius: metrics.radius.emojiCell, style: .continuous)
-                        .fill(selected ? Color.accentColor.opacity(0.14) : .clear)
+                    RoundedRectangle(cornerRadius: metrics.radius.row, style: .continuous)
+                        .fill(selected ? Color.accentColor.opacity(0.10) : .clear)
                 )
         )
         .overlay(
-            RoundedRectangle(cornerRadius: metrics.radius.emojiCell, style: .continuous)
-                .strokeBorder(selected ? Color.accentColor.opacity(0.75) : .clear, lineWidth: 1.5)
+            RoundedRectangle(cornerRadius: metrics.radius.row, style: .continuous)
+                .strokeBorder(selected ? Color.accentColor.opacity(0.48) : .clear, lineWidth: 1)
         )
         .overlay(alignment: .topTrailing) {
             if let slot, palette.commandHeld {
@@ -432,7 +434,7 @@ private struct AppTile: View {
                     KeyCapChip(text: "⌘", style: .outline, scale: .compact)
                     KeyCapChip(text: String(slot), style: .outline, scale: .compact)
                 }
-                .padding(5)
+                .padding(4)
                 .allowsHitTesting(false)
             }
         }
@@ -440,12 +442,12 @@ private struct AppTile: View {
             if running {
                 Capsule()
                     .fill(selected ? Color.accentColor : Theme.Colors.textSecondary)
-                    .frame(width: 10, height: 2.5)
-                    .padding(.bottom, 3)
+                    .frame(width: 8, height: 2)
+                    .padding(.bottom, 2)
                     .allowsHitTesting(false)
             }
         }
-        .scaleEffect(selected ? 1.02 : (hovered ? 1.01 : 1.0))
+        .scaleEffect(selected ? 1.015 : (hovered ? 1.01 : 1.0))
         .animation(Motion.isEnabled ? .easeOut(duration: 0.12) : nil, value: selected)
         .animation(Motion.isEnabled ? .easeOut(duration: 0.12) : nil, value: hovered)
         .contentShape(Rectangle())

@@ -138,7 +138,7 @@ struct JSONToolWindowView: View {
     // MARK: - Toolbar
 
     private var toolbar: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: isDetached ? 8 : 6) {
             Picker("", selection: $viewMode) {
                 Text("Code").tag(ViewMode.code)
                 Text("Tree").tag(ViewMode.tree)
@@ -146,26 +146,36 @@ struct JSONToolWindowView: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(width: 186)
+            .frame(width: isDetached ? 186 : 148)
 
             Divider().frame(height: 18)
 
-            HStack(spacing: 4) {
-                JSONToolbarButton(symbol: "text.alignleft", label: "Format", enabled: parsedValue != nil) {
+            HStack(spacing: isDetached ? 4 : 3) {
+                JSONToolbarButton(
+                    symbol: "text.alignleft", label: "Format",
+                    enabled: parsedValue != nil, compact: !isDetached
+                ) {
                     formatDocument()
                 }
-                JSONToolbarButton(symbol: "arrow.up.and.down.text.horizontal", label: "Minify", enabled: parsedValue != nil) {
+                JSONToolbarButton(
+                    symbol: "arrow.up.and.down.text.horizontal", label: "Minify",
+                    enabled: parsedValue != nil, compact: !isDetached
+                ) {
                     minifyDocument()
                 }
                 JSONToolbarButton(
                     symbol: "wrench.and.screwdriver",
                     label: "Repair",
                     enabled: canRepair,
-                    tinted: canRepair && parseError != nil
+                    tinted: canRepair && parseError != nil,
+                    compact: !isDetached
                 ) {
                     repairDocument()
                 }
-                JSONToolbarButton(symbol: "quote.bubble", label: "Unescape", enabled: hasContent) {
+                JSONToolbarButton(
+                    symbol: "quote.bubble", label: "Unescape",
+                    enabled: hasContent, compact: !isDetached
+                ) {
                     unescapeDocument()
                 }
                 convertMenu
@@ -174,22 +184,31 @@ struct JSONToolWindowView: View {
                 }
             }
 
-            Spacer(minLength: 8)
+            Spacer(minLength: isDetached ? 8 : 4)
 
-            HStack(spacing: 4) {
-                JSONToolbarIconButton(symbol: "magnifyingglass", label: "Find", active: showFind) {
+            HStack(spacing: isDetached ? 4 : 3) {
+                JSONToolbarIconButton(
+                    symbol: "magnifyingglass", label: "Find",
+                    active: showFind, compact: !isDetached
+                ) {
                     toggleFind()
                 }
-                JSONToolbarIconButton(symbol: "doc.on.doc", label: "Copy", active: false) {
+                JSONToolbarIconButton(
+                    symbol: "doc.on.doc", label: "Copy",
+                    active: false, compact: !isDetached
+                ) {
                     copyDocument()
                 }
-                JSONToolbarIconButton(symbol: "doc.on.clipboard", label: "Paste", active: false) {
+                JSONToolbarIconButton(
+                    symbol: "doc.on.clipboard", label: "Paste",
+                    active: false, compact: !isDetached
+                ) {
                     pasteFromClipboard()
                 }
                 moreMenu
             }
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, isDetached ? 12 : 10)
         .padding(.vertical, 7)
         .background(Theme.Colors.controlSurface.opacity(0.35))
     }
@@ -209,8 +228,8 @@ struct JSONToolWindowView: View {
                 .disabled(parsedValue == nil)
         } label: {
             Label("Convert", systemImage: "arrow.triangle.2.circlepath")
-                .font(.system(size: 11.5, weight: .medium))
-                .padding(.horizontal, 8)
+                .font(.system(size: isDetached ? 11.5 : 11, weight: .medium))
+                .padding(.horizontal, isDetached ? 8 : 6)
                 .padding(.vertical, 4)
                 .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Theme.Colors.controlSurface))
         }
@@ -269,7 +288,7 @@ struct JSONToolWindowView: View {
         } label: {
             Image(systemName: "ellipsis.circle")
                 .font(.system(size: 13, weight: .medium))
-                .frame(width: 26, height: 24)
+                .frame(width: isDetached ? 26 : 24, height: 24)
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
@@ -374,7 +393,7 @@ struct JSONToolWindowView: View {
             if showsRightPane {
                 Divider().overlay(Theme.Colors.separator)
                 rightPane
-                    .frame(minWidth: 260, maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(minWidth: isDetached ? 260 : 220, maxWidth: .infinity, maxHeight: .infinity)
             }
         }
     }
@@ -1033,16 +1052,17 @@ private struct JSONToolbarButton: View {
     let label: LocalizedStringResource
     let enabled: Bool
     var tinted = false
+    var compact = false
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             Label(label.resolved(), systemImage: symbol)
-                .font(.system(size: 11.5, weight: .medium))
+                .font(.system(size: compact ? 11 : 11.5, weight: .medium))
                 .foregroundStyle(
                     !enabled ? Color.secondary.opacity(0.55)
                         : (tinted ? Color.orange : Theme.Colors.textPrimary))
-                .padding(.horizontal, 8)
+                .padding(.horizontal, compact ? 6 : 8)
                 .padding(.vertical, 4)
                 .background(
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -1057,6 +1077,7 @@ private struct JSONToolbarIconButton: View {
     let symbol: String
     let label: LocalizedStringResource
     let active: Bool
+    var compact = false
     let action: () -> Void
 
     var body: some View {
@@ -1064,7 +1085,7 @@ private struct JSONToolbarIconButton: View {
             Image(systemName: symbol)
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(active ? Color.accentColor : Theme.Colors.textSecondary)
-                .frame(width: 26, height: 24)
+                .frame(width: compact ? 24 : 26, height: 24)
                 .background(
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .fill(active ? Color.accentColor.opacity(0.16) : .clear))

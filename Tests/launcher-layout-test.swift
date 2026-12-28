@@ -189,20 +189,30 @@ struct LauncherLayoutTest {
             browseBuckets.map(\.category) == [.apps, .tools, .meetings],
             "browse buckets follow browseOrder and drop empties")
 
+        // Default 8-column grid and idle recommendation limit
+        check(LauncherLayout.gridColumns == 8, "default grid columns is 8")
+        check(LauncherLayout.idleRecommendationLimit == 8, "default idle recommendation limit is 8")
+
         // idleRecommendations deduplicates and respects priority and limit
         let idle = LauncherLayout.idleRecommendations(
             favorites: ["f1", "f2"],
-            suggestions: ["f2", "s1", "s2"],
-            fallbackEntries: ["s1", "a1", "a2", "a3"],
+            suggestions: ["f2", "s1", "s2", "s3"],
+            fallbackEntries: ["s1", "a1", "a2", "a3", "a4"],
             id: { $0 })
         check(
-            idle == ["f1", "f2", "s1", "s2", "a1", "a2"],
-            "idle recommendations prioritize favorites, suggestions, fallbacks up to 6: \(idle)")
+            idle == ["f1", "f2", "s1", "s2", "s3", "a1", "a2", "a3"],
+            "idle recommendations prioritize favorites, suggestions, fallbacks up to 8: \(idle)")
         check(
             LauncherLayout.idleRecommendations(
                 favorites: ["f1"], suggestions: ["s1"], fallbackEntries: [], limit: 0, id: { $0 }
             ).isEmpty,
             "zero limit produces no idle recommendations")
+
+        // bands(fromSections:) defaults to LauncherLayout.gridColumns (8)
+        let defaultSectionBands = LauncherLayout.bands(fromSections: [(count: 4, isGrid: true)])
+        check(
+            defaultSectionBands == [.init(start: 0, count: 4, kind: .grid(columns: 8))],
+            "bands(fromSections:) defaults to 8 columns: \(defaultSectionBands)")
 
         // bands(fromSections:) skips empty sections and aligns homogeneous offsets
         let sectionBands = LauncherLayout.bands(

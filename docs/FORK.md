@@ -31,7 +31,9 @@ files (upstream rewrites rows; the grid and content rows below must be re-applie
    collapsible Find bar, JS filter via JavaScriptCore, Open/Save files, and window-scoped
    shortcuts) plus its seams: `PaletteMode.jsonTool`, `PaletteState.jsonToolText`,
    `LauncherCoordinator` navigation, `CommandID.jsonFormatter`, a `RootPaletteView` screen case,
-   and wide-panel sizing in `PaletteWindowController.positionPanel`.
+   and downward-only expansion in `PaletteWindowController.positionPanel` (same `panelWidth` as
+   the launcher, expanding down to ~620pt clamped to screen bounds; detached `⌘D` window stays
+   960×700).
 3. **Paste chip + content matching** — `PasteToChipInterceptor` and `PastedTextChip` in
    `RootPaletteView`, `PaletteState.pastedText`, `ClipboardAutofillPolicy` (5-minute
    freshness), and `CommandCatalog.contentMatches` (path → Finder/terminal/editor rows, JSON →
@@ -44,15 +46,16 @@ files (upstream rewrites rows; the grid and content rows below must be re-applie
 4. **Idle 1-row recommendation & categorized launcher** — `LauncherLayout`
    (`Features/Launcher/Model/LauncherLayout.swift`) defines `Category` (`.apps`, `.tools`,
    `.systemSettings`, `.systemActions`, `.meetings`), `categorizedSearchBuckets`,
-   `categorizedBrowseBuckets`, `idleRecommendations` (limit 6: favorites → suggestions → apps),
-   and `bands(fromSections:)`. `PaletteCoordinator` exposes 3-state `PalettePresentation`
-   (`.collapsed`, `.idle`, `.expanded`): opening the empty launcher (with no compact mode, pasted
-   chip, or leading meeting card) shows a single non-scrolling row of 6 recommendations with a
-   `Show All ↓` toggle, then expands downward on typing, `↓`, clipboard autofill, or click into
-   homogeneous sections (with section icons, counts, and hairline dividers). `LauncherScreen`
-   builds `[LauncherSection]` once as the single source of truth shared with `LauncherList`.
-   Upstream renders vertical rows and has no grid navigation — expect this hunk to conflict on
-   every launcher-list rewrite upstream.
+   `categorizedBrowseBuckets`, `idleRecommendations` (limit 8: favorites → suggestions → apps),
+   and `bands(fromSections:)` (8-column grid). `PaletteCoordinator` exposes 3-state
+   `PalettePresentation` (`.collapsed`, `.idle`, `.expanded`): opening the empty launcher (with
+   no compact mode, pasted chip, or leading meeting card) shows a slim bottom-bar-free panel
+   (`~162pt` tall at standard scale) with a single non-scrolling row of 8 compact recommendations
+   and a `Show All ↓` toggle, then expands downward (revealing the bottom bar) on typing, `↓`,
+   clipboard autofill, or click into homogeneous sections (with section icons, counts, and
+   hairline dividers). `LauncherScreen` builds `[LauncherSection]` once as the single source of
+   truth shared with `LauncherList`. Upstream renders vertical rows and has no grid navigation —
+   expect this hunk to conflict on every launcher-list rewrite upstream.
 5. **Chinese apps and commands** — `BundleLocalization.scriptForms` maximizes a region-only
    tag (zh-CN → zh-Hans) so `zh-Hans.lproj` names are indexed; the launcher therefore
    displays and matches 微信-style names. Also: `.bundle(path:)` real-app icons for the
@@ -74,7 +77,8 @@ files (upstream rewrites rows; the grid and content rows below must be re-applie
 8. **Web calendar** — `Features/WebTool/` renders `toy.lion1ou.tech/calendar` (the URL is
    user-specific, see `WebToolCoordinator.calendarURL`) in a retained `WKWebView` with a
    persistent data store. The `webCalendar` command opens it as a `.webTool` palette mode —
-   tool pill on top, page below, JSON-tool sizing (900×680). Both tool screens mount
+   tool pill on top, page below, keeping the launcher's `panelWidth` and expanding downward to
+   ~620pt (clamped to screen bounds; detached `⌘D` window stays independent). Both tool screens mount
    `ToolEscapePopper` (in `WebToolScreen.swift`), a local Escape monitor that pops to the
    launcher before the page or editor swallows the key. The coordinator also carries an
    unused standalone-window path (`show(url:)`) for a later surface.

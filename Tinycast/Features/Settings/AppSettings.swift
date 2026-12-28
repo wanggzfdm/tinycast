@@ -315,6 +315,11 @@ final class AppSettings {
         palettePositions[display] = [offset.x, offset.y]
     }
 
+    func resetPalettePositions() {
+        palettePositions = [:]
+        paletteExpandedCenterDisplays = []
+    }
+
     // Feature switches, off out of the box, and off means fully off.
     var fileSearchEnabled: Bool {
         didSet { defaults.set(fileSearchEnabled, forKey: Key.fileSearchEnabled.rawValue) }

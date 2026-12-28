@@ -90,6 +90,16 @@ struct GeneralSettingsView: View {
                     SettingsRowTitle(.generalAppearance, "Drag to move the launcher")
                     Text("Move the launcher by dragging the search bar.")
                 }
+                if !settings.palettePositions.isEmpty {
+                    LabeledContent {
+                        Button("Reset Position") {
+                            settings.resetPalettePositions()
+                            core.windowController.applyInterfaceSize()
+                        }
+                    } label: {
+                        Text("Window position")
+                    }
+                }
             } header: {
                 SettingsSectionHeader(.generalAppearance)
             }

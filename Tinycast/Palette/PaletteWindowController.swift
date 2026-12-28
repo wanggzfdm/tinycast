@@ -20,6 +20,7 @@ final class PaletteWindowController: NSObject, NSWindowDelegate {
     private var renderingOutset: CGFloat = 0
     /// Live only between mouse-down and mouse-up on a drag handle; nil means a move was ours.
     private var drag: DragSession?
+    private var positioningAnimationCount = 0
     private let dropGuides = PaletteDropGuideController()
     /// ⌘V: `Edit ▸ Paste` claims it before `sendEvent` whenever the board also carries text.
     private var pasteMonitor: Any?
@@ -286,7 +287,7 @@ final class PaletteWindowController: NSObject, NSWindowDelegate {
 
     /// A drag re-anchors the session, so the next resize grows from where the user left it.
     func windowDidMove(_ notification: Notification) {
-        guard let panel else { return }
+        guard let panel, positioningAnimationCount == 0 else { return }
         let moved = PalettePlacement.anchor(of: panel.frame, outset: renderingOutset)
         guard moved != anchor else { return }
         guard drag != nil else { anchor = moved; return }
@@ -521,31 +522,45 @@ final class PaletteWindowController: NSObject, NSWindowDelegate {
     ) {
         guard let anchor = resolveAnchor() else { return }
         let size = metrics.size
-        // The JSON tool's editor and the web tool's page need the wide plane a compact
-        // search panel cannot give them.
-        let isWideTool = core.palette.mode == .jsonTool || core.palette.mode == .webTool
-        let width = isWideTool ? 900 : size.panelWidth
+        // Tools keep the launcher width and expand strictly downward below the header.
+        let isToolPanel = core.palette.mode == .jsonTool || core.palette.mode == .webTool
+        let width = size.panelWidth
+        let desiredToolHeight = metrics.scaled(620)
+        let availableBelow = (panel.screen ?? targetScreen()).map {
+            anchor.y - $0.visibleFrame.minY - metrics.spacing.xxl
+        }
+        let toolHeight = availableBelow.map {
+            max(size.panelHeight, min(desiredToolHeight, $0.rounded()))
+        } ?? desiredToolHeight
         let height: CGFloat =
             switch presentation {
             case .collapsed:
                 size.compactHeight
             case .idle:
                 size.headerHeight + size.headerPadding + metrics.spacing.sm
-                    + metrics.scaled(126) + size.bottomBarHeight
+                    + metrics.scaled(110)
             case .expanded:
-                isWideTool ? 680 : size.panelHeight
+                isToolPanel ? toolHeight : size.panelHeight
             }
         renderingOutset = presentation == .collapsed ? Theme.Size.paletteGlassOutset : 0
         let frame = PalettePlacement.frame(
             at: anchor, size: CGSize(width: width, height: height), outset: renderingOutset)
         if animated, panel.frame != frame {
+            positioningAnimationCount += 1
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = Motion.duration(0.18)
                 context.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1)
                 panel.animator().setFrame(frame, display: true)
+            } completionHandler: { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.positioningAnimationCount = max(0, self.positioningAnimationCount - 1)
+                }
             }
         } else {
+            positioningAnimationCount += 1
             panel.setFrame(frame, display: true)
+            positioningAnimationCount = max(0, positioningAnimationCount - 1)
         }
     }
 
