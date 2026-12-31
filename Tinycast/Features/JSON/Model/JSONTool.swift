@@ -88,6 +88,26 @@ enum JSONTool {
         (try? JSONParser.parse(text)) != nil
     }
 
+    /// Returns `raw` for strict, escaped, or repairable JSON worth auto-seeding into the tool.
+    static func clipboardSeed(from raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2, trimmed.count <= 2_000_000, let first = trimmed.first else {
+            return nil
+        }
+        if first == "{" || first == "[" {
+            return (isValid(trimmed) || JSONRepair.repair(trimmed) != nil) ? raw : nil
+        }
+        if first == "\""
+            || (trimmed.contains("\\\"") && (trimmed.contains("{") || trimmed.contains("[")))
+        {
+            if let converted = JSONImport.convert(trimmed), converted.format == .escapedJSON {
+                return raw
+            }
+        }
+        return nil
+    }
+
     static func parseValue(_ text: String) throws -> JSONDocumentValue {
         try JSONParser.parse(text)
     }

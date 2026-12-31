@@ -63,8 +63,11 @@ enum CommandCatalog {
     }
 
     private static func expandedPath(_ query: String) -> String {
-        NSString(string: query.trimmingCharacters(in: .whitespacesAndNewlines))
-            .expandingTildeInPath
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("/") || trimmed == "~" || trimmed.hasPrefix("~/") else {
+            return ""
+        }
+        return NSString(string: trimmed).expandingTildeInPath
     }
 
     private static func openInTerminal(for path: String) -> AppEntry? {
@@ -124,7 +127,7 @@ enum CommandCatalog {
     }
 
     private static func jsonFormatter(for query: String) -> AppEntry? {
-        guard JSONTool.isValid(query) else { return nil }
+        guard JSONTool.clipboardSeed(from: query) != nil else { return nil }
         // The URL carries the exact source: a generic JSON command must never discard it.
         return makeEntry(.jsonFormatter, url: jsonToolURL(text: query), subtitle: "JSON")
     }
@@ -272,7 +275,7 @@ enum CommandCatalog {
             let components = URLComponents(url: entry.url, resolvingAgainstBaseURL: false),
             let encoded = components.queryItems?.first(where: { $0.name == "text" })?.value,
             let data = Data(base64Encoded: encoded),
-            let text = String(data: data, encoding: .utf8), JSONTool.isValid(text)
+            let text = String(data: data, encoding: .utf8), JSONTool.clipboardSeed(from: text) != nil
         else { return nil }
         return text
     }

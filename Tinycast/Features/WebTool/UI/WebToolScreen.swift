@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import WebKit
 
@@ -59,7 +60,7 @@ struct ToolEscapePopper: ViewModifier {
             .onAppear {
                 guard monitor == nil else { return }
                 monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { event in
-                    guard event.keyCode == 53 else { return event }
+                    guard event.keyCode == 53, event.window is PalettePanel else { return event }
                     onPop()
                     return nil
                 }

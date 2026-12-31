@@ -502,11 +502,13 @@ final class PaletteWindowController: NSObject, NSWindowDelegate {
         return panel
     }
 
-    /// Resize to the given presentation, top edge anchored; applied even while hidden.
+    /// Resize to the given presentation, top edge anchored; skip animation mid-typing.
     func applyPresentation(_ presentation: PalettePresentation) {
         guard let panel else { return }
-        positionPanel(
-            panel, presentation: presentation, animated: panel.isVisible && Motion.isEnabled)
+        let isTool = core.palette.mode == .jsonTool || core.palette.mode == .webTool
+        let isExplicitExpand = core.palette.query.isEmpty && core.palette.forceExpanded
+        let animate = panel.isVisible && Motion.isEnabled && (isTool || isExplicitExpand)
+        positionPanel(panel, presentation: presentation, animated: animate)
     }
 
     /// A new width invalidates the placement the cached anchor encoded, so re-resolve it.

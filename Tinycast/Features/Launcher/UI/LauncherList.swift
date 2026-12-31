@@ -88,13 +88,13 @@ struct LauncherList: View {
                         trailingTitle: String(localized: "Show All"),
                         trailingShortcut: "↓",
                         onTrailingAction: onExpandAll)
-                    AppGridBlock(
+                    AppGridRow(
                         tiles: tiles(for: section),
                         columns: LauncherLayout.gridColumns,
                         selectedRowID: selectedRowID,
                         running: { runningApps.isRunning($0) },
-                        dragFor: { drag(for: $0) },
-                        verticalPadding: 2)
+                        dragFor: { drag(for: $0) })
+                        .padding(.vertical, 2)
                 }
                 .padding(.horizontal, metrics.spacing.md)
                 .padding(.top, metrics.spacing.xxs)
@@ -146,12 +146,16 @@ struct LauncherList: View {
                     .selectionFrame(selected)
             }
         case .grid:
-            AppGridBlock(
-                tiles: tiles(for: section),
-                columns: LauncherLayout.gridColumns,
-                selectedRowID: selectedRowID,
-                running: { runningApps.isRunning($0) },
-                dragFor: { drag(for: $0) })
+            ForEach(tileRows(for: section)) { row in
+                AppGridRow(
+                    tiles: row.tiles,
+                    columns: LauncherLayout.gridColumns,
+                    selectedRowID: selectedRowID,
+                    running: { runningApps.isRunning($0) },
+                    dragFor: { drag(for: $0) })
+                    .padding(.top, row.index == 0 ? metrics.spacing.xs : metrics.spacing.xs / 2)
+                    .padding(.bottom, row.isLast ? metrics.spacing.xs : metrics.spacing.xs / 2)
+            }
         case .list:
             ForEach(section.items) { item in
                 listRow(item)
@@ -192,10 +196,33 @@ struct LauncherList: View {
         }
     }
 
-    private func tiles(for section: LauncherSection) -> [AppGridBlock.Tile] {
+    private struct TileRow: Identifiable {
+        let id: String
+        let index: Int
+        let isLast: Bool
+        let tiles: [AppGridRow.Tile]
+    }
+
+    private func tileRows(for section: LauncherSection) -> [TileRow] {
+        let allTiles = tiles(for: section)
+        let columns = max(LauncherLayout.gridColumns, 1)
+        let rowCount = (allTiles.count + columns - 1) / columns
+        guard rowCount > 0 else { return [] }
+        return (0..<rowCount).map { rowIndex in
+            let start = rowIndex * columns
+            let end = min(start + columns, allTiles.count)
+            return TileRow(
+                id: "\(section.id)-row-\(rowIndex)",
+                index: rowIndex,
+                isLast: rowIndex == rowCount - 1,
+                tiles: Array(allTiles[start..<end]))
+        }
+    }
+
+    private func tiles(for section: LauncherSection) -> [AppGridRow.Tile] {
         section.items.compactMap { item in
             guard case .entry(let app) = item.row else { return nil }
-            return AppGridBlock.Tile(
+            return AppGridRow.Tile(
                 id: item.id,
                 app: app,
                 slot: item.favoriteSlot,
@@ -338,8 +365,8 @@ private struct AppRow: View {
     }
 }
 
-/// A run of tile rows laid out side by side; selection stays keyed by the flat row id.
-private struct AppGridBlock: View {
+/// One virtualized row of grid tiles directly inside `LazyVStack`, avoiding eager `LazyVGrid`.
+private struct AppGridRow: View {
 
     struct Tile: Identifiable {
         let id: String
@@ -355,14 +382,9 @@ private struct AppGridBlock: View {
     let selectedRowID: String?
     let running: (AppEntry) -> Bool
     let dragFor: (AppEntry) -> RowDrag?
-    var verticalPadding: CGFloat?
-
-    private var tileColumns: [GridItem] {
-        Array(repeating: GridItem(.flexible(), spacing: metrics.spacing.xs), count: columns)
-    }
 
     var body: some View {
-        LazyVGrid(columns: tileColumns, spacing: metrics.spacing.xs) {
+        HStack(spacing: metrics.spacing.xs) {
             ForEach(tiles) { tile in
                 let selected = tile.id == selectedRowID
                 AppTile(
@@ -372,11 +394,16 @@ private struct AppGridBlock: View {
                     drag: dragFor(tile.app),
                     onActivate: tile.activate,
                     onActions: tile.actions)
+                    .frame(maxWidth: .infinity)
                     .id(tile.id)
                     .selectionFrame(selected)
             }
+            ForEach(0..<max(0, columns - tiles.count), id: \.self) { _ in
+                Color.clear
+                    .frame(maxWidth: .infinity)
+                    .allowsHitTesting(false)
+            }
         }
-        .padding(.vertical, verticalPadding ?? metrics.spacing.xs)
     }
 }
 
@@ -404,9 +431,6 @@ private struct AppTile: View {
         VStack(spacing: metrics.spacing.xs) {
             AppIconView(app: app, pointSize: 36)
                 .frame(width: 36, height: 36)
-                .shadow(
-                    color: .black.opacity(selected ? 0.18 : 0.08),
-                    radius: selected ? 4 : 1.5, y: selected ? 1.5 : 1)
             Text(app.name)
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(selected ? Theme.Colors.textPrimary : Theme.Colors.textPrimary.opacity(0.92))

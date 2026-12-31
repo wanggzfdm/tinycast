@@ -97,10 +97,7 @@ final class LauncherCoordinator {
                 return
             }
             if id == .jsonFormatter {
-                // Content rows carry their source on the entry; a generic command opens empty.
-                core.palette.jsonToolText = CommandCatalog.jsonToolText(from: app) ?? ""
-                paletteCoordinator.navigate(to: .jsonTool)
-                windowController.reposition()
+                openJSONTool(carriedText: CommandCatalog.jsonToolText(from: app))
                 return
             }
             if id == .createReminder {
@@ -244,8 +241,11 @@ final class LauncherCoordinator {
             .openInEditor:
             break  // Query-driven: each runs where the typed text is, never through this funnel.
         case .jsonFormatter:
-            core.palette.jsonToolText = ""
-            paletteCoordinator.togglePalette(mode: .jsonTool)
+            if paletteCoordinator.isShowing(.jsonTool) {
+                paletteCoordinator.hidePalette()
+            } else {
+                openJSONTool(carriedText: nil)
+            }
         case .createFile:
             core.fileCreationCoordinator.createFile()
         case .createFolder:
@@ -401,6 +401,27 @@ final class LauncherCoordinator {
     }
 
     /// Clipboard text is already the input: the palette steps aside and the window opens on it.
+    private func openJSONTool(carriedText: String?) {
+        let seed =
+            carriedText
+            ?? JSONTool.clipboardSeed(from: core.palette.pastedText)
+            ?? JSONTool.clipboardSeed(from: core.jsonToolCoordinator.readPasteboard())
+            ?? ""
+        if paletteCoordinator.isVisible {
+            core.palette.jsonToolText = seed
+            core.palette.jsonToolSeedToken = UUID()
+            paletteCoordinator.navigate(to: .jsonTool)
+            windowController.reposition()
+        } else {
+            paletteCoordinator.togglePalette(mode: .jsonTool)
+            if paletteCoordinator.isShowing(.jsonTool) {
+                core.palette.jsonToolText = seed
+                core.palette.jsonToolSeedToken = UUID()
+                windowController.reposition()
+            }
+        }
+    }
+
     private func bigBangCarriedText(_ app: AppEntry) {
         guard let text = CommandCatalog.bigBangText(from: app) else { return }
         paletteCoordinator.hidePalette(restoreFocus: false)

@@ -91,6 +91,15 @@ struct ReminderContentTest {
         check("timer leads contentMatches before translate/reminder",
               CommandCatalog.contentMatches(for: "25m 喝水").first?.id == CommandID.startTimer.rawValue)
 
+        let jsonSource = #"{"message":"你好"}"#
+        let jsonEntry = CommandCatalog.contentMatches(for: jsonSource).first
+        check("JSON query offers jsonFormatter",
+              jsonEntry.flatMap(CommandCatalog.command(for:)) == .jsonFormatter)
+        expect(jsonEntry.flatMap(CommandCatalog.jsonToolText(from:)) ?? "",
+               expected: jsonSource, "JSON content row preserves source")
+        check("generic JSON command carries no source",
+              CommandCatalog.jsonToolText(from: CommandCatalog.makeEntry(.jsonFormatter)) == nil)
+
         if failures.isEmpty {
             print("reminder-content-test: all passed")
         } else {

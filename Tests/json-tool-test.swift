@@ -16,6 +16,7 @@ struct JSONToolTests {
         testConverters()
         testValueTreeAndStats()
         testBracketsAndOffsets()
+        testClipboardSeed()
         report()
     }
 
@@ -249,6 +250,20 @@ struct JSONToolTests {
         let offset = JSONTool.utf16Offset(in: text, line: 2, column: 3)
         let lc = JSONTool.lineColumn(in: text, utf16Offset: offset)
         expect(lc.line == 2 && lc.column == 3, true)
+    }
+
+    static func testClipboardSeed() {
+        expect(JSONTool.clipboardSeed(from: #"{"a":1}"#), expected: #"{"a":1}"#)
+        expect(JSONTool.clipboardSeed(from: "[1, 2]"), expected: "[1, 2]")
+        expect(JSONTool.clipboardSeed(from: #""{\"a\":1}""#), expected: #""{\"a\":1}""#)
+        expect(JSONTool.clipboardSeed(from: "{a: 1, b: 'hi',}"), expected: "{a: 1, b: 'hi',}")
+        expect(JSONTool.clipboardSeed(from: "hello"), expected: "nil")
+        expect(JSONTool.clipboardSeed(from: "json"), expected: "nil")
+        expect(JSONTool.clipboardSeed(from: "/Users/foo"), expected: "nil")
+        expect(JSONTool.clipboardSeed(from: "123"), expected: "nil")
+        expect(JSONTool.clipboardSeed(from: "true"), expected: "nil")
+        expect(JSONTool.clipboardSeed(from: ""), expected: "nil")
+        expect(JSONTool.clipboardSeed(from: nil), expected: "nil")
     }
 
     static func filterString(_ text: String, _ expression: String) -> String? {

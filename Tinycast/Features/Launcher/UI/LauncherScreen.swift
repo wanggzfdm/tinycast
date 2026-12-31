@@ -88,7 +88,7 @@ struct LauncherScreen: PaletteScreen {
         var matchCount = ordered.matchCount + (core.fileCreationCoordinator.finderWasFrontmost ? 2 : 0)
         // A typed web address leads: nothing the index holds answers it better.
         var browserLeads = false
-        if pinned == nil, let browser = CommandCatalog.openInBrowser(for: vm.query),
+        if !isIdleSingleRow, pinned == nil, let browser = CommandCatalog.openInBrowser(for: vm.query),
             visibility.isVisible(browser)
         {
             results.insert(browser, at: 0)
@@ -97,12 +97,12 @@ struct LauncherScreen: PaletteScreen {
         }
         // No card over a pinned row: its fields hang off the selection, which must start on it.
         let calc =
-            pinned == nil
+            !isIdleSingleRow && pinned == nil
             ? CalcMemo.evaluate(vm.query, rates: currencyRates.rates, format: core.calcNumberFormat) : nil
         // After the calculator: `#FF5733` is never arithmetic, so the two can't both answer.
-        let color = calc == nil && pinned == nil ? ColorValue.parse(vm.query) : nil
-        let files = pinned == nil ? core.fileSearchCoordinator.launcherFiles(for: vm.query) : []
-        let fallbacks = core.fallbackCoordinator.entries(for: vm.query)
+        let color = !isIdleSingleRow && calc == nil && pinned == nil ? ColorValue.parse(vm.query) : nil
+        let files = !isIdleSingleRow && pinned == nil ? core.fileSearchCoordinator.launcherFiles(for: vm.query) : []
+        let fallbacks = isIdleSingleRow ? [] : core.fallbackCoordinator.entries(for: vm.query)
         let pinsFavorites = vm.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let pinnedFavorites = favorites.orderedItems(
             entries: Array(results.prefix(ordered.favoriteCount)),
@@ -118,9 +118,9 @@ struct LauncherScreen: PaletteScreen {
             results.insert(contentsOf: fileCreationCommands.map { CommandCatalog.makeEntry($0) }, at: insertion)
         }
         var tools: [AppEntry] = []
-        if pinned == nil {
+        if !isIdleSingleRow, pinned == nil {
             let matchQuery = vm.pastedText ?? vm.query
-            var content = CommandCatalog.contentMatches(for: matchQuery, pasted: vm.pastedText != nil)
+            var content = Self.cachedContentMatches(for: matchQuery, pasted: vm.pastedText != nil)
             // A copied file has no text to chip, so the empty query is its one chance to lead.
             if vm.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                 let fileEntry = Self.clipboardFileEntry()
@@ -543,6 +543,26 @@ struct LauncherScreen: PaletteScreen {
         let layoutAxis: LauncherLayout.Axis = axis == .horizontal ? .horizontal : .vertical
         return LauncherLayout.move(
             delta, axis: layoutAxis, from: selection, in: layoutBands, totalCount: rows.count)
+    }
+
+    @MainActor private static var contentMatchCache:
+        (query: String, pasted: Bool, minute: Int, entries: [AppEntry])?
+
+    @MainActor private static func cachedContentMatches(for query: String, pasted: Bool) -> [AppEntry] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        if trimmed.hasPrefix("/") || trimmed == "~" || trimmed.hasPrefix("~/") {
+            return CommandCatalog.contentMatches(for: query, pasted: pasted)
+        }
+        let minute = Int(Date().timeIntervalSince1970 / 60)
+        if let cache = contentMatchCache,
+            cache.query == query, cache.pasted == pasted, cache.minute == minute
+        {
+            return cache.entries
+        }
+        let entries = CommandCatalog.contentMatches(for: query, pasted: pasted)
+        contentMatchCache = (query, pasted, minute, entries)
+        return entries
     }
 
     /// Memoized per pasteboard generation: `init` runs per keystroke, so decoding file URLs on

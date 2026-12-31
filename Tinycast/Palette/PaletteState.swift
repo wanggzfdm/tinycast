@@ -18,6 +18,7 @@ final class PaletteState {
     var pastedText: String?
     /// The text a JSON Tool summon carries in, set after the push so `openScreen` keeps it.
     var jsonToolText: String = ""
+    var jsonToolSeedToken = UUID()
     @ObservationIgnored private(set) var restoredSelection: Int?
     var selection: Int = 0
     /// True while an IME holds marked text, which leaves `query` empty. The panel publishes it.

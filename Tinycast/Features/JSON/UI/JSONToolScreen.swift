@@ -48,9 +48,9 @@ extension JSONToolScreen: PaletteScreen {
             JSONToolWindowView(
                 coordinator: coordinator,
                 initialText: vm.jsonToolText,
-                seedToken: UUID(),
+                seedToken: vm.jsonToolSeedToken,
                 isDetached: false)
-                .id(vm.jsonToolText)
+                .id(vm.jsonToolSeedToken)
                 .modifier(JSONPaletteEscapeMonitor(coordinator: coordinator))
         )
     }
