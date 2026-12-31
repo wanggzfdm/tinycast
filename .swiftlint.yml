@@ -14,7 +14,7 @@ disabled_rules:
   - identifier_name                           # rejects `id`, `dx`, `x` — all correct here
   - type_body_length                          # a SwiftUI view is legitimately long
   - function_body_length
-  - file_length                               # RootPaletteView is 662 lines by design
+  - file_length                               # a feature's owner or engine is legitimately long
   - cyclomatic_complexity                     # a switch over AppEntry.Kind is not complex
   - nesting                                   # namespace enums are the house style
   - large_tuple
@@ -39,10 +39,9 @@ opt_in_rules:
   - unneeded_parentheses_in_closure_argument
   - weak_delegate
 
-# A `try!` is never acceptable. A `force_cast` sometimes is — the AX and AppKit bridges have four —
-# so it warns rather than blocks.
+# Neither `try!` nor `as!` is acceptable; a CF bridge checks CFGetTypeID, then uses unsafeDowncast.
 force_try: error
-force_cast: warning
+force_cast: error
 
 type_name:
   min_length: 2     # `ID` is the correct name for an Identifiable's ID

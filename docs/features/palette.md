@@ -1,7 +1,9 @@
 # Palette
 
 The command palette is a borderless floating `NSPanel` hosting SwiftUI; see
-[architecture.md](../architecture.md) for window ownership.
+[architecture.md](../architecture.md) for window ownership. `RootPaletteView.swift` holds the view's
+state and `body`; its header and bottom bar, menus, key handlers, change observers, selection
+navigation and helper subviews live in `RootPaletteView+*.swift` extensions beside it.
 
 ## Invariants
 

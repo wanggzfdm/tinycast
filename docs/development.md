@@ -193,8 +193,8 @@ Xcode's re-indent (⌃I), as it always has been. Two consequences worth knowing:
 - `empty_count` is **disabled**, and `isEmpty`-style rewrites are unsafe here generally:
   `LauncherRankingRecord` and `PaletteRowIndex` have a `count` that is a hit count, not a collection
   count. A rule that rewrites `count > 0` to `!isEmpty` on them does not compile.
-- `force_try` is an error; `force_cast` only warns, because the AX and AppKit bridges have four
-  legitimate ones.
+- `force_try` and `force_cast` are both errors. A CF bridge checks `CFGetTypeID` and then uses
+  `unsafeDowncast(_:to:)`, because `as?` on a CF type does not compile.
 
 Errors block, warnings do not. No CI runs this script, so run it locally before you open a
 PR.
