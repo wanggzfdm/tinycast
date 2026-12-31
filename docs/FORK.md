@@ -1,23 +1,14 @@
 # Fork Ledger
 
-This fork is one squashed commit on top of `upstream/main`: every difference from upstream
-lives in that single commit, and this ledger says what is in it and why. Keep it updated with
-the commit — it is the checklist for the next rebase.
+This project is detached from `abue-ammar/tinycast`. It no longer tracks or syncs upstream:
+the last shared ancestor is `b75aa5a1`, and upstream has since moved to a different layout
+(local Swift packages, a native extension host, Swift Testing) that this tree does not follow.
+`origin` (`wanggzfdm/tinycast`) is the only remote and `main` is the only line of development.
 
-## Syncing with upstream
+This ledger records what this tree changed relative to that ancestor and why. Keep it updated
+when one of these areas changes.
 
-```sh
-git fetch upstream
-git rebase upstream/main main   # replays the one fork commit; resolve conflicts per this ledger
-git push --force-with-lease origin main
-```
-
-Conflicts historically land in: `project.yml` (the dev-channel removal vs upstream's Debug
-config), `docs/development.md` (same), `BundleLocalization.swift` (upstream evolves its own
-Chinese-region handling), `Localizable.xcstrings` (both sides add keys), and the launcher UI
-files (upstream rewrites rows; the grid and content rows below must be re-applied).
-
-## What the fork commit carries
+## What the fork carries
 
 1. **No Dev channel, no software update** — `project.yml` has no Debug overrides
    (`Tinycast.app` / `com.tinycast.app` at every configuration) and the check-for-updates
@@ -54,8 +45,7 @@ files (upstream rewrites rows; the grid and content rows below must be re-applie
    and a `Show All ↓` toggle, then expands downward (revealing the bottom bar) on typing, `↓`,
    clipboard autofill, or click into homogeneous sections (with section icons, counts, and
    hairline dividers). `LauncherScreen` builds `[LauncherSection]` once as the single source of
-   truth shared with `LauncherList`. Upstream renders vertical rows and has no grid navigation —
-   expect this hunk to conflict on every launcher-list rewrite upstream.
+   truth shared with `LauncherList`. The original renders vertical rows with no grid navigation.
 5. **Chinese apps and commands** — `BundleLocalization.scriptForms` maximizes a region-only
    tag (zh-CN → zh-Hans) so `zh-Hans.lproj` names are indexed; the launcher therefore
    displays and matches 微信-style names. Also: `.bundle(path:)` real-app icons for the
