@@ -35,6 +35,31 @@ final class BigBangCoordinator {
         AppLauncher.open(url)
     }
 
+    func openInDictionary(_ term: String) {
+        guard let url = BigBang.dictionaryURL(for: term) else { return }
+        AppLauncher.open(url)
+    }
+
+    func performEntityAction(_ entity: BigBangEntity) {
+        switch entity.kind {
+        case .url, .email:
+            if let url = entity.url { AppLauncher.open(url) }
+        case .phone:
+            if let url = BigBang.phoneURL(for: entity.phoneNumber ?? entity.text) {
+                AppLauncher.open(url)
+            }
+        case .date:
+            guard let start = entity.date else { return }
+            let duration = entity.duration > 0 ? entity.duration : 3600
+            let title = BigBang.eventTitle(for: entity, in: source)
+            core.calendarCoordinator.createEvent(title: title, start: start, duration: duration)
+        case .address, .place:
+            if let url = BigBang.mapsURL(for: entity.text) { AppLauncher.open(url) }
+        case .person, .organization:
+            searchWeb(entity.text)
+        }
+    }
+
     func addReminder(_ text: String) {
         core.addReminder(text: text)
     }

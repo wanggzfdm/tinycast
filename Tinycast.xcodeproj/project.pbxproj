@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		0047FE6A50E746CCF0FC6810 /* SystemActionRunner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2AEDBB526AB2C0406D8226D5 /* SystemActionRunner.swift */; };
 		005B39EF22378D1736CE5805 /* TerminalLogView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2EAA357A9F0317320CFAADF /* TerminalLogView.swift */; };
+		009A8C92CD46D013E798D422 /* BigBangComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1CED701DDC3BA5087A07F0A /* BigBangComponents.swift */; };
 		00BA80B95E15859F0FDA6F16 /* AppVersion.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D4F22647E4E1BA19F0FC520 /* AppVersion.swift */; };
 		00C09E86C3FC4738CF74F1F2 /* BackupStaging.swift in Sources */ = {isa = PBXBuildFile; fileRef = B620894347E87EC4130CA4C8 /* BackupStaging.swift */; };
 		00D813D3D99D0856E743168B /* ScreenTarget.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7C7C096F258D1EC8B42F818 /* ScreenTarget.swift */; };
@@ -1602,6 +1603,7 @@
 		B07F172974DA662EBE25422E /* EntryNaming.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EntryNaming.swift; sourceTree = "<group>"; };
 		B117F11E9B15D1B1919B7FB1 /* MeetingLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeetingLink.swift; sourceTree = "<group>"; };
 		B15F208C809EB61B8E6D3B83 /* QuicklinkEditorSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuicklinkEditorSession.swift; sourceTree = "<group>"; };
+		B1CED701DDC3BA5087A07F0A /* BigBangComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BigBangComponents.swift; sourceTree = "<group>"; };
 		B1F749283370AC9B506E6529 /* RoomGrid.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoomGrid.swift; sourceTree = "<group>"; };
 		B235DFF451FF4D52A8E44D00 /* ShortcutCaptureSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShortcutCaptureSession.swift; sourceTree = "<group>"; };
 		B2771C8776DD3D03C81F4B7A /* ChatToolScope.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatToolScope.swift; sourceTree = "<group>"; };
@@ -4162,6 +4164,7 @@
 		F8FA50B7827621CE9CC503A0 /* UI */ = {
 			isa = PBXGroup;
 			children = (
+				B1CED701DDC3BA5087A07F0A /* BigBangComponents.swift */,
 				347B62C355E8E6BD1106073C /* BigBangCoordinator.swift */,
 				D3D803B6B6EE873B137A0FCF /* BigBangScreen.swift */,
 				57D3C1BB7537657586908B83 /* BigBangWindowChrome.swift */,
@@ -4476,6 +4479,7 @@
 				00C09E86C3FC4738CF74F1F2 /* BackupStaging.swift in Sources */,
 				0820C7539E3328338C3C8FBD /* BarButton.swift in Sources */,
 				9509D091450A16AB14B2957C /* BigBang.swift in Sources */,
+				009A8C92CD46D013E798D422 /* BigBangComponents.swift in Sources */,
 				974AF22A146831CFBE1E4BD4 /* BigBangCoordinator.swift in Sources */,
 				9A4306C70439AB6EA1F94C21 /* BigBangScreen.swift in Sources */,
 				8E469C92072E1BAC51949B95 /* BigBangWindowChrome.swift in Sources */,

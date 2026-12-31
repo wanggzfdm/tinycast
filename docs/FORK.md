@@ -86,6 +86,16 @@ when one of these areas changes.
     `BigBangCoordinator.source`, task-cancelled/generation-guarded translation, double-click
     single-word translation, keyboard shortcuts (`⌘↵`, `⌘A`, `⌘C`, `Esc`), and quick actions
     (Copy Selected, Search Web, Add Reminder via shared `AppCore.addReminder`, Ask Quick AI).
+    Pills are `Equatable` with one fixed font weight (selection never reflows the flow layout),
+    select on the click itself (`clickCount == 2` translates, no paired double-tap recognizer),
+    report frames through `onGeometryChange` into a non-observed `PillFrameIndex`, and the IPA
+    lookup follows the translation instead of gating it. Tier-1 additions (`BigBangComponents`):
+    inline offline macOS dictionary lookup via `DictionaryService` (in the same scroll card as
+    the translation, with Open in Dictionary and Copy Definition actions), `NSDataDetector` +
+    `NLTagger` entity recognition (`BigBangEntityBar` + contextual quick action + tinted pills,
+    atomic URL/email/phone coalescing in word mode, calendar creation gated by
+    `CalendarCoordinator`'s consent check), CJK pinyin ruby toggle, and Word/Char/Sentence
+    granularity switching.
 12. **Lightweight timer & Pomodoro** — `Features/Timer/` (`CountdownDraft`, `CountdownSession`,
     `TimerCoordinator`, `TimerMenuBarItem`) plus `TimerDoneHUDView` parses durations (`25m 喝水`,
     `1h30m`, `1小时30分`, `timer 15:30`, `15:30 开会`, `pomodoro`, `番茄 休息`) while rejecting

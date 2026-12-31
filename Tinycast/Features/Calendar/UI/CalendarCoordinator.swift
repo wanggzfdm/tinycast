@@ -315,6 +315,23 @@ final class CalendarCoordinator {
         core.showMessage(String(localized: "Event created"))
     }
 
+    func createEvent(title: String, start: Date, duration: TimeInterval = 3600) {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        store.refreshAccess()
+        guard settings.calendarEnabled, store.access == .granted else {
+            report(String(localized: "Turn Calendar on in Settings first"))
+            return
+        }
+        let end = start.addingTimeInterval(duration > 0 ? duration : 3600)
+        if store.createEvent(title: trimmed, start: start, end: end) {
+            let when = start.formatted(date: .abbreviated, time: .shortened)
+            core.showMessage(String(localized: "Event created (\(when))"))
+        } else {
+            core.showMessage(String(localized: "Couldn't create the event"), tone: .neutral)
+        }
+    }
+
     func cancelEventEditing() {
         guard core.palette.mode == .eventEditor else { return }
         if !core.palette.pop(preservingSelection: true) {

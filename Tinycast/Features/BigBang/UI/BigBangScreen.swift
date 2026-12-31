@@ -1,4 +1,3 @@
-import NaturalLanguage
 import SwiftUI
 
 /// Explodes source text into word pills so the reader can pick words and act on them.
@@ -9,9 +8,17 @@ struct BigBangScreen: View {
     var onSearchWeb: ((String) -> Void)?
     var onAddReminder: ((String) -> Void)?
     var onAskAI: ((String) -> Void)?
+    var onOpenEntity: ((BigBangEntity) -> Void)?
+    var onOpenInDictionary: ((String) -> Void)?
     var onClose: (() -> Void)?
 
+    @State private var granularity: BigBangGranularity = .word
+    @State private var tokenizedGranularity: BigBangGranularity = .word
+    @State private var showPinyin = true
+    @State private var hasCJK = false
     @State private var words: [BigBangWord] = []
+    @State private var entities: [BigBangEntity] = []
+    @State private var uniqueEntities: [BigBangEntity] = []
     @State private var selected: Set<Int> = []
     @State private var selectionAnchor: Int?
     @State private var translation: String?
@@ -22,53 +29,44 @@ struct BigBangScreen: View {
     @State private var copiedReset: Task<Void, Never>?
     @State private var translationTask: Task<Void, Never>?
     @State private var translationGeneration = 0
+    @State private var analysisTask: Task<Void, Never>?
+    @State private var analysisGeneration = 0
+    @State private var dictionaryEntry: DictionaryEntry?
+    @State private var dictionaryTerm: String?
+    @State private var dictionaryTask: Task<Void, Never>?
+    @State private var dictionaryGeneration = 0
     @State private var resultHovered = false
     @State private var ipa: String?
-    @State private var pillFrames: [Int: CGRect] = [:]
+    /// The text `words` was cut from, so a selection always rejoins against its own ranges.
+    @State private var tokenizedSource = ""
+    /// A reference box: frames feed only the drag hit-test, so writing one must not redraw.
+    @State private var pillFrames = PillFrameIndex()
     @State private var dragAnchor: Int?
     @FocusState private var isFocused: Bool
 
+    private nonisolated static let pillSpace = "pillSpace"
+    private static let dictionaryDebounce = Duration.milliseconds(90)
+
     var body: some View {
+        let currentSelection = selectedText
+        let matchedEntity = BigBang.matchingEntity(for: selected, in: words, entities: entities)
         VStack(alignment: .leading, spacing: 0) {
             header
+            if !uniqueEntities.isEmpty {
+                Divider().overlay(Theme.Colors.separator)
+                BigBangEntityBar(entities: uniqueEntities) { onOpenEntity?($0) }
+            }
             Divider().overlay(Theme.Colors.separator)
             ScrollView {
-                WordFlowLayout(spacing: 10) {
-                    ForEach(words) { word in
-                        BigBangPill(
-                            word: word,
-                            isSelected: selected.contains(word.index),
-                            onTap: { toggle(word.index) },
-                            onDoubleTap: { translateSingle(word.index) }
-                        )
-                        .background(
-                            GeometryReader { geo in
-                                Color.clear.preference(
-                                    key: PillFrameKey.self,
-                                    value: [word.index: geo.frame(in: .named("pillSpace"))])
-                            })
-                    }
-                }
-                .padding(20)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .coordinateSpace(name: "pillSpace")
-                .onPreferenceChange(PillFrameKey.self) { pillFrames.merge($0) { _, new in new } }
+                pillContainer
+                    .padding(20)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .gesture(dragSelection)
+                    .coordinateSpace(name: Self.pillSpace)
             }
-            .gesture(
-                DragGesture(minimumDistance: 4, coordinateSpace: .named("pillSpace"))
-                    .onChanged { value in
-                        if let anchor = dragAnchor {
-                            selected = BigBang.dragSelection(
-                                tapped: hitPill(at: value.location) ?? anchor, anchor: anchor)
-                        } else if let start = hitPill(at: value.startLocation) {
-                            dragAnchor = start
-                            selected = [start]
-                        }
-                    }
-                    .onEnded { _ in dragAnchor = nil }
-            )
             Divider().overlay(Theme.Colors.separator)
-            footer
+            footer(selectedText: currentSelection, matchedEntity: matchedEntity)
         }
         .background(Theme.Colors.cardFill)
         .frame(minWidth: 480, minHeight: 360)
@@ -77,7 +75,14 @@ struct BigBangScreen: View {
         .focused($isFocused)
         .onAppear { reset(for: source) }
         .onChange(of: source) { _, newSource in reset(for: newSource) }
+        .onChange(of: granularity) { _, newGranularity in
+            guard newGranularity != tokenizedGranularity else { return }
+            retokenize(for: newGranularity)
+        }
+        .onChange(of: selected) { _, _ in scheduleDictionaryLookup(for: selectedText) }
         .onDisappear {
+            analysisTask?.cancel()
+            dictionaryTask?.cancel()
             translationTask?.cancel()
             copiedReset?.cancel()
         }
@@ -110,15 +115,63 @@ struct BigBangScreen: View {
         }
     }
 
+    @ViewBuilder
+    private var pillContainer: some View {
+        let isSentence = granularity == .sentence
+        let pillViews = ForEach(words) { word in
+            BigBangPill(
+                word: word,
+                isSelected: selected.contains(word.index),
+                showPinyin: showPinyin,
+                isSentence: isSentence,
+                onTap: { toggle(word.index) },
+                onDoubleTap: { translateSingle(word.index) }
+            )
+            .equatable()
+            .onGeometryChange(for: CGRect.self) {
+                $0.frame(in: .named(Self.pillSpace))
+            } action: { frame in
+                pillFrames.rects[word.index] = frame
+            }
+        }
+        if isSentence {
+            // Long sentences need the scroll width proposal so they wrap instead of clipping.
+            VStack(alignment: .leading, spacing: 8) { pillViews }
+        } else {
+            WordFlowLayout(spacing: 10) { pillViews }
+        }
+    }
+
     private var header: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "atom")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Color.purple)
-            Text("Split Words & Translate", comment: "Big Bang window title")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(Theme.Colors.textPrimary.opacity(0.85))
-            Spacer()
+        HStack(spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "atom")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.purple)
+                Text("Split Words & Translate", comment: "Big Bang window title")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Theme.Colors.textPrimary.opacity(0.85))
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            BigBangGranularityPicker(selection: $granularity)
+            if hasCJK && granularity != .sentence {
+                Button {
+                    showPinyin.toggle()
+                } label: {
+                    Text("Pinyin")
+                        .font(.system(size: 11, weight: showPinyin ? .semibold : .regular))
+                        .foregroundStyle(
+                            showPinyin ? Theme.Colors.textPrimary : Theme.Colors.textSecondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(
+                            Capsule().fill(
+                                showPinyin ? Theme.Colors.controlHover : Theme.Colors.controlSurface))
+                        .overlay(Capsule().strokeBorder(Theme.Colors.border, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+            }
             if !words.isEmpty && selected.count < words.count {
                 Button("Select All") {
                     selected = BigBang.selectAll(words)
@@ -139,20 +192,125 @@ struct BigBangScreen: View {
         .padding(.vertical, 13)
     }
 
+    private var dragSelection: some Gesture {
+        DragGesture(minimumDistance: 4, coordinateSpace: .named(Self.pillSpace))
+            .onChanged { value in
+                let next: Set<Int>
+                if let anchor = dragAnchor {
+                    next = BigBang.dragSelection(
+                        tapped: hitPill(at: value.location) ?? anchor, anchor: anchor)
+                } else if let start = hitPill(at: value.startLocation)
+                    ?? hitPill(at: value.location) {
+                    dragAnchor = start
+                    selectionAnchor = start
+                    next = [start]
+                } else {
+                    return
+                }
+                // A drag reports every mouse move; only a changed interval may redraw.
+                if next != selected { selected = next }
+            }
+            .onEnded { _ in dragAnchor = nil }
+    }
+
     private func reset(for text: String) {
+        analysisTask?.cancel()
+        analysisTask = nil
+        analysisGeneration &+= 1
+        dictionaryTask?.cancel()
+        dictionaryTask = nil
+        dictionaryGeneration &+= 1
         translationTask?.cancel()
         translationTask = nil
         translationGeneration &+= 1
-        words = BigBang.words(in: text)
+
+        tokenizedSource = text
+        hasCJK = BigBang.containsCJK(text)
+        tokenizedGranularity = .word
+        granularity = .word
+        words = []
+        entities = []
+        uniqueEntities = []
         selected.removeAll()
         selectionAnchor = nil
         translation = nil
         translatedSource = nil
         ipa = nil
+        dictionaryEntry = nil
+        dictionaryTerm = nil
         error = nil
         loading = false
-        pillFrames.removeAll()
+        pillFrames.rects.removeAll()
         isFocused = true
+
+        let mine = analysisGeneration
+        let includePinyin = hasCJK
+        analysisTask = Task {
+            let output = await Task.detached(priority: .userInitiated) {
+                let detected = BigBang.detectEntities(in: text)
+                let unique = BigBang.uniqueEntities(detected)
+                let tokens = BigBang.words(
+                    in: text, granularity: .word, entities: detected,
+                    includePinyin: includePinyin)
+                return (detected, unique, tokens)
+            }.value
+            guard !Task.isCancelled, mine == analysisGeneration else { return }
+            entities = output.0
+            uniqueEntities = output.1
+            words = output.2
+        }
+    }
+
+    private func retokenize(for mode: BigBangGranularity) {
+        analysisTask?.cancel()
+        analysisGeneration &+= 1
+        dictionaryTask?.cancel()
+        dictionaryGeneration &+= 1
+        tokenizedGranularity = mode
+        selected.removeAll()
+        selectionAnchor = nil
+        dictionaryEntry = nil
+        dictionaryTerm = nil
+        pillFrames.rects.removeAll()
+
+        let mine = analysisGeneration
+        let text = tokenizedSource
+        let currentEntities = entities
+        let includePinyin = hasCJK && mode != .sentence
+        analysisTask = Task {
+            let tokens = await Task.detached(priority: .userInitiated) {
+                BigBang.words(
+                    in: text, granularity: mode, entities: currentEntities,
+                    includePinyin: includePinyin)
+            }.value
+            guard !Task.isCancelled, mine == analysisGeneration else { return }
+            words = tokens
+        }
+    }
+
+    private func scheduleDictionaryLookup(for raw: String) {
+        let term = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard BigBang.isDictionaryCandidate(term) else {
+            dictionaryTask?.cancel()
+            dictionaryGeneration &+= 1
+            dictionaryEntry = nil
+            dictionaryTerm = nil
+            return
+        }
+        guard term != dictionaryTerm else { return }
+        dictionaryTask?.cancel()
+        dictionaryGeneration &+= 1
+        let mine = dictionaryGeneration
+        dictionaryTask = Task {
+            try? await Task.sleep(for: Self.dictionaryDebounce)
+            guard !Task.isCancelled, mine == dictionaryGeneration else { return }
+            let entry = await Task.detached(priority: .userInitiated) {
+                DictionaryService.entry(for: term)
+            }.value
+            guard !Task.isCancelled, mine == dictionaryGeneration else { return }
+            dictionaryEntry = entry
+            dictionaryTerm = term
+        }
     }
 
     private func clearSelection() {
@@ -174,10 +332,10 @@ struct BigBangScreen: View {
     }
 
     private func hitPill(at point: CGPoint) -> Int? {
-        pillFrames.first { $0.value.contains(point) }?.key
+        pillFrames.rects.first { $0.value.contains(point) }?.key
     }
 
-    private var footer: some View {
+    private func footer(selectedText: String, matchedEntity: BigBangEntity?) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
                 Button {
@@ -205,7 +363,7 @@ struct BigBangScreen: View {
                 .disabled(loading || selected.isEmpty)
                 .opacity(selected.isEmpty ? 0.5 : 1)
                 if !selected.isEmpty {
-                    quickActions
+                    quickActions(selectedText: selectedText, matchedEntity: matchedEntity)
                 }
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
@@ -236,16 +394,25 @@ struct BigBangScreen: View {
                     .font(.system(size: 12))
                     .foregroundStyle(.orange)
             }
-            if let translation {
-                translationResultView(translation)
+            if translation != nil || dictionaryEntry != nil {
+                resultCard
             }
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 14)
     }
 
-    private var quickActions: some View {
+    private func quickActions(selectedText: String, matchedEntity: BigBangEntity?) -> some View {
         HStack(spacing: 4) {
+            if let matchedEntity, matchedEntity.kind.showsQuickAction, let onOpenEntity {
+                BigBangQuickActionButton(
+                    symbol: matchedEntity.kind.symbol,
+                    label: matchedEntity.kind.actionLabel,
+                    tint: matchedEntity.kind.tintColor
+                ) {
+                    onOpenEntity(matchedEntity)
+                }
+            }
             BigBangQuickActionButton(symbol: "doc.on.doc", label: "Copy Selected") {
                 copyToPasteboard(selectedText)
             }
@@ -267,56 +434,26 @@ struct BigBangScreen: View {
         }
     }
 
-    private func translationResultView(_ translation: String) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(translation)
-                    .font(.system(size: 16))
-                    .foregroundStyle(Theme.Colors.textPrimary)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                HStack(spacing: 10) {
-                    if let ipa, !ipa.isEmpty {
-                        Text(ipa)
-                            .font(.system(size: 13, design: .serif))
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
-                    }
-                    if let speech, let spoken = translatedSource {
-                        Button {
-                            speech.speak(
-                                spoken, language: TextTranslator.sourceLanguage(of: spoken))
-                        } label: {
-                            Image(systemName: "speaker.wave.2")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                        .help(String(localized: "Speak source text"))
-                        .accessibilityLabel(String(localized: "Speak source text"))
-                    }
+    private var resultCard: some View {
+        let maxHeight: CGFloat = (translation != nil && dictionaryEntry != nil) ? 210 : 170
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                if let translation {
+                    translationSection(translation)
+                }
+                if translation != nil && dictionaryEntry != nil {
+                    Divider().overlay(Theme.Colors.separator)
+                }
+                if let dictionaryEntry {
+                    BigBangDictionarySection(
+                        entry: dictionaryEntry,
+                        onCopy: { copyToPasteboard($0) },
+                        onOpenInDictionary: onOpenInDictionary)
                 }
             }
-            .overlay(alignment: .topTrailing) {
-                if resultHovered {
-                    Button {
-                        copyToPasteboard(translation)
-                    } label: {
-                        Image(systemName: "doc.on.doc")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 24, height: 24)
-                            .background(Circle().fill(Theme.Colors.controlHover))
-                    }
-                    .buttonStyle(.plain)
-                    .help(String(localized: "Copy translation"))
-                    .accessibilityLabel(String(localized: "Copy translation"))
-                    .padding(6)
-                }
-            }
-            .onHover { resultHovered = $0 }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(maxHeight: 170)
+        .frame(maxHeight: maxHeight)
         .padding(12)
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -327,6 +464,54 @@ struct BigBangScreen: View {
         }
     }
 
+    private func translationSection(_ translation: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(translation)
+                .font(.system(size: 16))
+                .foregroundStyle(Theme.Colors.textPrimary)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 10) {
+                if let ipa, !ipa.isEmpty {
+                    Text(ipa)
+                        .font(.system(size: 13, design: .serif))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+                if let speech, let spoken = translatedSource {
+                    Button {
+                        speech.speak(spoken, language: TextTranslator.sourceLanguage(of: spoken))
+                    } label: {
+                        Image(systemName: "speaker.wave.2")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help(String(localized: "Speak source text"))
+                    .accessibilityLabel(String(localized: "Speak source text"))
+                }
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            if resultHovered {
+                Button {
+                    copyToPasteboard(translation)
+                } label: {
+                    Image(systemName: "doc.on.doc")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
+                        .background(Circle().fill(Theme.Colors.controlHover))
+                }
+                .buttonStyle(.plain)
+                .help(String(localized: "Copy translation"))
+                .accessibilityLabel(String(localized: "Copy translation"))
+                .padding(6)
+            }
+        }
+        .onHover { resultHovered = $0 }
+    }
+
     private var selectedDescription: String {
         if selected.isEmpty {
             return String(localized: "Pick words to translate · ⌘↵")
@@ -335,7 +520,7 @@ struct BigBangScreen: View {
     }
 
     private var selectedText: String {
-        BigBang.join(words.filter { selected.contains($0.index) }, in: source)
+        BigBang.join(words.filter { selected.contains($0.index) }, in: tokenizedSource)
     }
 
     private func translateSelection() {
@@ -350,13 +535,15 @@ struct BigBangScreen: View {
             do {
                 let result = try await TextTranslator.translateAuto(text)
                 guard !Task.isCancelled, mine == translationGeneration else { return }
-                let loadedIPA = TextTranslator.isEnglishWord(text)
-                    ? await phonetics?.phonetics(for: text) : nil
-                guard !Task.isCancelled, mine == translationGeneration else { return }
                 translation = result
                 translatedSource = text
-                ipa = loadedIPA
+                ipa = nil
                 loading = false
+                // The IPA is a network lookup, so it follows the translation rather than gating it.
+                guard let phonetics, TextTranslator.isEnglishWord(text) else { return }
+                let loadedIPA = await phonetics.phonetics(for: text)
+                guard !Task.isCancelled, mine == translationGeneration else { return }
+                ipa = loadedIPA
             } catch is CancellationError {
                 guard mine == translationGeneration else { return }
                 loading = false
@@ -379,121 +566,5 @@ struct BigBangScreen: View {
             guard !Task.isCancelled else { return }
             copied = false
         }
-    }
-}
-
-private struct BigBangQuickActionButton: View {
-    let symbol: String
-    let label: LocalizedStringResource
-    let action: () -> Void
-    @State private var hovered = false
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(hovered ? Theme.Colors.textPrimary : Theme.Colors.textSecondary)
-                .frame(width: 28, height: 28)
-                .background(
-                    Circle().fill(
-                        hovered ? Theme.Colors.controlHover : Theme.Colors.controlSurface))
-                .overlay(Circle().strokeBorder(Theme.Colors.border, lineWidth: 1))
-        }
-        .buttonStyle(.plain)
-        .help(label.resolved())
-        .accessibilityLabel(label.resolved())
-        .onHover { hovered = $0 }
-    }
-}
-
-/// One pickable word: raised on hover, glowing blue when selected.
-private struct BigBangPill: View {
-    let word: BigBangWord
-    let isSelected: Bool
-    let onTap: () -> Void
-    let onDoubleTap: () -> Void
-
-    @State private var hovered = false
-
-    var body: some View {
-        Text(word.text)
-            .font(.system(size: 15, weight: isSelected ? .semibold : .regular, design: .rounded))
-            .foregroundStyle(
-                isSelected
-                    ? Color.white
-                    : Theme.Colors.textPrimary.opacity(hovered ? 0.92 : 0.78))
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .background(
-                Capsule().fill(
-                    isSelected
-                        ? AnyShapeStyle(fillGradient)
-                        : AnyShapeStyle(
-                            hovered ? Theme.Colors.controlHover : Theme.Colors.controlSurface)))
-            .overlay {
-                Capsule().strokeBorder(
-                    isSelected ? Color.cyan.opacity(0.6) : Theme.Colors.border,
-                    lineWidth: 1)
-            }
-            .shadow(color: isSelected ? Color.blue.opacity(0.35) : .clear, radius: 6, y: 2)
-            .contentShape(Capsule())
-            .onHover { hovered = $0 }
-            .onTapGesture(count: 2, perform: onDoubleTap)
-            .onTapGesture(perform: onTap)
-    }
-
-    private var fillGradient: LinearGradient {
-        LinearGradient(
-            colors: [Color.blue.opacity(0.9), Color.cyan.opacity(0.7)],
-            startPoint: .top, endPoint: .bottom)
-    }
-}
-
-/// A wrap-around row: pills flow left to right and break to the next line at the edge.
-struct WordFlowLayout: Layout {
-    var spacing: CGFloat = 8
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let width = proposal.width ?? 320
-        var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0
-        for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
-            if x + size.width > width, x > 0 {
-                x = 0
-                y += rowHeight + spacing
-                rowHeight = 0
-            }
-            x += size.width + spacing
-            rowHeight = max(rowHeight, size.height)
-        }
-        return CGSize(width: width, height: y + rowHeight)
-    }
-
-    func placeSubviews(
-        in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
-    ) {
-        var x = bounds.minX
-        var y = bounds.minY
-        var rowHeight: CGFloat = 0
-        for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
-            if x + size.width > bounds.maxX, x > bounds.minX {
-                x = bounds.minX
-                y += rowHeight + spacing
-                rowHeight = 0
-            }
-            subview.place(at: CGPoint(x: x, y: y), anchor: .topLeading, proposal: .unspecified)
-            x += size.width + spacing
-            rowHeight = max(rowHeight, size.height)
-        }
-    }
-}
-
-/// Each pill reports its frame in the shared coordinate space; the drag hit-tests them.
-struct PillFrameKey: PreferenceKey {
-    static let defaultValue: [Int: CGRect] = [:]
-
-    static func reduce(value: inout [Int: CGRect], nextValue: () -> [Int: CGRect]) {
-        value.merge(nextValue()) { _, new in new }
     }
 }

@@ -13,6 +13,8 @@ struct BigBangWindowContent: View {
             onSearchWeb: { coordinator.searchWeb($0) },
             onAddReminder: { coordinator.addReminder($0) },
             onAskAI: coordinator.aiEnabled ? { coordinator.askAI($0) } : nil,
+            onOpenEntity: { coordinator.performEntityAction($0) },
+            onOpenInDictionary: { coordinator.openInDictionary($0) },
             onClose: { coordinator.close() })
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(GlassEffectView(cornerRadius: 0) { EmptyView() }.ignoresSafeArea())

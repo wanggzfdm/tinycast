@@ -263,6 +263,10 @@ final class CalendarStore {
 
     /// False means there is no such calendar, which is a report, not a silent no-op.
     func createEvent(_ draft: EventDraft, now: Date) -> Bool {
+        createEvent(title: draft.trimmedTitle, start: draft.start(from: now), end: draft.end(from: now))
+    }
+
+    func createEvent(title: String, start: Date, end: Date) -> Bool {
         let store = eventStore ?? EKEventStore()
         eventStore = store
         guard access == .granted, let calendar = store.defaultCalendarForNewEvents else {
@@ -270,9 +274,9 @@ final class CalendarStore {
         }
         let event = EKEvent(eventStore: store)
         event.calendar = calendar
-        event.title = draft.trimmedTitle
-        event.startDate = draft.start(from: now)
-        event.endDate = draft.end(from: now)
+        event.title = title
+        event.startDate = start
+        event.endDate = end
         guard (try? store.save(event, span: .thisEvent, commit: true)) != nil else { return false }
         reload()
         return true
